@@ -32,9 +32,11 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>在乐奇助手中查看、新增、编辑或删除 iPhone 系统日程，并在日程小组件中显示近期安排。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>通过本地网络将眼镜拍摄的照片传送到手机。</string>
+	<string>通过本地网络接收眼镜的实时相机画面、照片和截图。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在本地练唱中混合人声供你返听，或在对讲机中按住时发送你的语音。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>将眼镜拍摄的照片和延时视频保存到 iPhone 相册。</string>
+	<string>将眼镜照片、截图和延时视频保存到 iPhone 相册。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

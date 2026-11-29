@@ -20,7 +20,7 @@ struct ImportedCameraMovie: Transferable {
     }
 }
 
-private struct ImportedCameraPhoto: Transferable {
+struct ImportedCameraPhoto: Transferable {
     let data: Data
 
     static var transferRepresentation: some TransferRepresentation {
@@ -28,7 +28,7 @@ private struct ImportedCameraPhoto: Transferable {
     }
 }
 
-private enum CameraLabExport {
+enum CameraLabExport {
     static func save(photo: Data? = nil, video: URL? = nil) async -> String {
         var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         if permission == .notDetermined { permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }

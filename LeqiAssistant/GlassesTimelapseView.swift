@@ -11,6 +11,7 @@ struct GlassesTimelapseView: View {
     @AppStorage("timelapse.watermark") private var showsWatermark = true
     @State private var player: AVPlayer?
     @State private var showingPreview = false
+    @State private var confirmingCleanup = false
     @FocusState private var editing: Field?
 
     private enum Field: Hashable { case interval, duration }
@@ -129,6 +130,11 @@ struct GlassesTimelapseView: View {
                     ShareLink(item: video) {
                         Label("分享视频", systemImage: "square.and.arrow.up")
                     }
+                    if let count = timelapse.cleanupReceipt?.photos.count {
+                        Button(role: .destructive) { confirmingCleanup = true } label: {
+                            Label("删除本次眼镜原片（\(count) 张）", systemImage: "trash")
+                        }
+                    }
                 }
                 .disabled(timelapse.active || timelapse.saving)
             }
@@ -145,6 +151,12 @@ struct GlassesTimelapseView: View {
                     Button("完成") { editing = nil }
                 }
             }
+        }
+        .alert("删除本次眼镜原片？", isPresented: $confirmingCleanup) {
+            Button("永久删除", role: .destructive, action: timelapse.deleteLatestOriginals)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除眼镜相册中已写入此视频的 \(timelapse.cleanupReceipt?.photos.count ?? 0) 张原片。此操作无法撤销，iPhone 上的成片会保留。")
         }
         .sheet(isPresented: $showingPreview, onDismiss: { player = nil }) {
             if let player {

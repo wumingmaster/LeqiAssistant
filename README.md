@@ -20,6 +20,8 @@
 
 成片采用 24 fps H.264 MP4，可在页面内预览、保存到相册或分享。最近一次成功生成的视频会留在 App 中。「上次拍摄结果」会记录快门请求数、眼镜写入数、导入张数和成片帧数。
 
+使用眼镜配套 0.57 或更新版本拍摄并成功成片后，可在「最近的视频」预览并确认删除本次眼镜原片。删除前会校对视频和每张原片，首次使用需在眼镜上允许删除照片。中途断线后可以继续清理这一段对应的原片。
+
 ### 眼镜便签与日程
 
 「眼镜便签」「眼镜日程」需安装眼镜配套 0.55 或更新版本，用于读取眼镜配套收到的 Rokid 同步记录。未收到对应记录时会显示提示。iPhone 主屏幕可添加同名小组件，打开乐奇助手完成同步后，小组件显示最近一次同步的摘要。
@@ -52,13 +54,13 @@ xcodebuild -workspace LeqiAssistant.xcworkspace -scheme LeqiAssistant -destinati
 
 ```sh
 python3 GlassesCompanion/tools/build_dev_apk.py \
-  --code 56 --version 0.56 \
+  --code 62 --version 0.62 \
   --sdk "$ANDROID_SDK_ROOT" \
   --signer-dir "$LEQI_APK_SIGNER_DIR" \
-  --output /tmp/leqi-companion-0.56.apk
+  --output /tmp/leqi-companion-0.62.apk
 ```
 
-连接支持调试的 Rokid 眼镜后，可用 `adb install -r /tmp/leqi-companion-0.56.apk` 安装。仓库只保存源码和构建配置，SDK 文件、签名材料和生成的安装包在本地管理。
+连接支持调试的 Rokid 眼镜后，可用 `adb install -r /tmp/leqi-companion-0.62.apk` 安装。仓库只保存源码和构建配置，SDK 文件、签名材料和生成的安装包在本地管理。
 
 ### 可选的家居和局域网更新
 

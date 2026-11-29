@@ -43,6 +43,52 @@ enum ShortcutPhotoCapture {
         }
     }
 
+    enum ScreenshotResult {
+        case saved
+        case failed(String)
+    }
+
+    static func screenshot() async throws -> ScreenshotResult {
+        guard !running else { return .failed("其他眼镜操作仍在处理中。") }
+        running = true
+        defer { running = false }
+
+        var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if permission == .notDetermined { permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
+        guard permission == .authorized || permission == .limited else {
+            return .failed("请在 iPhone 设置中允许乐奇助手添加照片。")
+        }
+        guard try await GlassesSDK.waitUntilConnected() else { return .failed(connectionMessage) }
+        let transfer = NativePhotoParallelTest(client: CxrClient.shared, screenshot: true)
+        switch await transfer.run() {
+        case .success(let png):
+            GlassesSDK.markScreenshotBridgeReady()
+            guard await saveToPhotos(png, trackDigest: false) else {
+                return .failed("截图已收到，但无法保存到相册。")
+            }
+            return .saved
+        case .failure(let message):
+            return .failed(message)
+        case .empty:
+            return .failed("没有收到眼镜截图。")
+        }
+    }
+
+    static func openScreenshotSettings() async throws -> String {
+        guard try await GlassesSDK.waitUntilConnected() else { return connectionMessage }
+        let client = CxrClient.shared
+        client.openApp(activityName: GlassesSDK.glassesActivity, url: "") { success in
+            guard success else {
+                NSLog("[眼镜截图] 无法打开眼镜端配套")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                client.sendCustomCmd(cmd: "rk_custom_client", payload: Data("PHOTO_SCREENSHOT_SETUP".utf8))
+            }
+        }
+        return "请在眼镜中打开设置，开启「乐奇助手截图」。返回要截的界面后再点截图。"
+    }
+
     static func syncAlbum() async throws -> String {
         guard !running else { return "其他眼镜操作仍在处理中。" }
         running = true
@@ -90,7 +136,7 @@ enum ShortcutPhotoCapture {
         UserDefaults.standard.stringArray(forKey: receiptsKey)?.contains(digest(data)) == true
     }
 
-    private static func saveToPhotos(_ data: Data) async -> Bool {
+    private static func saveToPhotos(_ data: Data, trackDigest: Bool = true) async -> Bool {
         let saved = await withCheckedContinuation { continuation in
             PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
@@ -103,7 +149,7 @@ enum ShortcutPhotoCapture {
                 continuation.resume(returning: success)
             }
         }
-        if saved {
+        if saved && trackDigest {
             let defaults = UserDefaults.standard
             var recent = defaults.stringArray(forKey: receiptsKey) ?? []
             recent.append(digest(data))

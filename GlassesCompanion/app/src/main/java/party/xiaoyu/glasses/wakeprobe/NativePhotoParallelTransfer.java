@@ -38,10 +38,15 @@ final class NativePhotoParallelTransfer {
     private String activeId;
     private String activeMark;
     private String lastMarkReply;
+    private TimelapsePhotoCleanup cleanup;
     private final java.util.LinkedHashMap<String, String> completedReplies = new java.util.LinkedHashMap<>();
     NativePhotoParallelTransfer(Activity activity, Reply reply) { this.activity = activity; this.reply = reply; }
 
     void start(String message) {
+        if (message.startsWith(TimelapsePhotoCleanup.COMMAND)) {
+            cleanup().start(message);
+            return;
+        }
         if (message.startsWith(TIMELAPSE_MARK)) {
             markTimelapse(message.substring(TIMELAPSE_MARK.length()));
             return;
@@ -109,17 +114,7 @@ final class NativePhotoParallelTransfer {
                     final int part=i, from=i*chunkSize, to=Math.min(total,(i+1)*chunkSize);
                     tasks[i]=pool.submit(() -> {
                         try {
-                            byte[] nonce=new byte[12];new SecureRandom().nextBytes(nonce);
-                            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-                            cipher.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,nonce));
-                            cipher.updateAAD((id+":"+part+":"+total).getBytes(StandardCharsets.US_ASCII));
-                            byte[] encrypted=cipher.doFinal(image,from,to-from);
-                            try(Socket socket=new Socket()){
-                                socket.connect(new InetSocketAddress(host,port),5000);
-                                OutputStream out=socket.getOutputStream();
-                                out.write((token+":"+part+":"+total+"\n").getBytes(StandardCharsets.US_ASCII));
-                                out.write(nonce);out.write(encrypted);out.flush();
-                            }
+                            sendEncryptedPart(host, port, token, key, id, image, part, from, to);
                         } catch(Exception e){throw new RuntimeException(e);}
                     });
                 }
@@ -135,6 +130,24 @@ final class NativePhotoParallelTransfer {
             }
         },"parallel-native-photo").start();
     }
+    static void sendEncryptedPart(String host, int port, String token, byte[] key, String id,
+                                  byte[] image, int part, int from, int to) throws Exception {
+        byte[] nonce = new byte[12];
+        new SecureRandom().nextBytes(nonce);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD((id + ":" + part + ":" + image.length).getBytes(StandardCharsets.US_ASCII));
+        byte[] encrypted = cipher.doFinal(image, from, to - from);
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(host, port), 5000);
+            OutputStream out = socket.getOutputStream();
+            out.write((token + ":" + part + ":" + image.length + "\n").getBytes(StandardCharsets.US_ASCII));
+            out.write(nonce);
+            out.write(encrypted);
+            out.flush();
+        }
+    }
+
     private void finish(String id, String response) {
         activity.runOnUiThread(() -> {
             completedReplies.put(id, response);
@@ -148,6 +161,11 @@ final class NativePhotoParallelTransfer {
         android.util.Log.i("ParallelPhoto", "request rejected: " + reason);
         reply.send("PARALLEL_PHOTO_ERROR:" + id + ":" + reason);
     }
+    private TimelapsePhotoCleanup cleanup() {
+        if (cleanup == null) cleanup = new TimelapsePhotoCleanup(activity, reply);
+        return cleanup;
+    }
+
     private void markTimelapse(String message) {
         String[] fields = message.split(":", -1);
         if ((fields.length != 1 && fields.length != 3) || !fields[0].matches("[a-f0-9]{32}")) return;
@@ -168,6 +186,7 @@ final class NativePhotoParallelTransfer {
         if (closing && (expected < 1 || expected > 28800)) return;
         activeMark = id;
         lastMarkReply = null;
+        String deviceSuffix = cleanup().snapshotSuffix();
         new Thread(() -> {
             String result;
             try {
@@ -192,7 +211,7 @@ final class NativePhotoParallelTransfer {
                     if (!closing || count >= expected || SystemClock.elapsedRealtime() >= deadline) break;
                     Thread.sleep(300);
                 } while (true);
-                result = "TIMELAPSE_MARK_OK:" + id + ":" + upper + ":" + count;
+                result = "TIMELAPSE_MARK_OK:" + id + ":" + upper + ":" + count + deviceSuffix;
             } catch (Exception error) {
                 result = "TIMELAPSE_MARK_ERROR:" + id + ":query";
             }
@@ -255,5 +274,5 @@ final class NativePhotoParallelTransfer {
             while((n=in.read(b))!=-1){if(out.size()+n>16*1024*1024)throw new IllegalStateException("size");out.write(b,0,n);}return out.toByteArray();
         }
     }
-    private static boolean privateAddress(String v){return v.matches("(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)[0-9.]+")&&v.length()<=15;}
+    static boolean privateAddress(String v){return v.matches("(10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)[0-9.]+")&&v.length()<=15;}
 }

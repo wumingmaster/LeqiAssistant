@@ -5,6 +5,8 @@ import SwiftUI
 final class PhotoActions: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var active = false
+    @Published private(set) var screenshotSuccess: UUID?
+    static let screenshotSuccessMessage = "眼镜截图已保存到 iPhone 相册"
 
     func syncAlbum() {
         perform("正在同步眼镜相册…") { try await ShortcutPhotoCapture.syncAlbum() }
@@ -17,9 +19,36 @@ final class PhotoActions: ObservableObject {
         }
     }
 
+    func captureScreenshot() {
+        perform("正在截取眼镜画面…") {
+            switch try await ShortcutPhotoCapture.screenshot() {
+            case .saved:
+                self.showScreenshotSuccess()
+                return Self.screenshotSuccessMessage
+            case .failed(let message):
+                return message
+            }
+        }
+    }
+
+    func openScreenshotSettings() {
+        perform("正在打开眼镜截图设置…") { try await ShortcutPhotoCapture.openScreenshotSettings() }
+    }
+
+    private func showScreenshotSuccess() {
+        let capture = UUID()
+        screenshotSuccess = capture
+        AccessibilityNotification.Announcement(Self.screenshotSuccessMessage).post()
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if screenshotSuccess == capture { screenshotSuccess = nil }
+        }
+    }
+
     private func perform(_ pending: String, action: @escaping () async throws -> String) {
         guard !active else { return }
         active = true
+        screenshotSuccess = nil
         message = pending
         Task {
             defer { active = false }
@@ -52,6 +81,33 @@ struct AssistantView: View {
                         .disabled(timelapse.active)
                 }
                 Section {
+                    NavigationLink {
+                        GlassesAudioView(connection: connection)
+                    } label: {
+                        Label("蓝牙音频", systemImage: "headphones")
+                    }
+                    .disabled(recorder.active || timelapse.active)
+                    NavigationLink {
+                        KaraokePracticeView()
+                    } label: {
+                        Label("本地练唱", systemImage: "music.mic")
+                    }
+                    .disabled(recorder.active)
+                    .accessibilityIdentifier("karaokePracticeLink")
+                    NavigationLink {
+                        IntercomView()
+                    } label: {
+                        Label("眼镜对讲机", systemImage: "waveform.circle")
+                    }
+                    .disabled(recorder.active || timelapse.active)
+                }
+                Section {
+                    NavigationLink {
+                        GlassesCameraView()
+                    } label: {
+                        Label("眼镜实时取景", systemImage: "video")
+                    }
+                    .disabled(photo.active || recorder.active || timelapse.active)
                     Button {
                         photo.capture(transfer: false)
                     } label: {
@@ -62,6 +118,15 @@ struct AssistantView: View {
                         photo.capture(transfer: true)
                     } label: {
                         Label("拍照并传到相册", systemImage: "photo.badge.arrow.down")
+                    }
+                    .disabled(photo.active || recorder.active || timelapse.active)
+                    Button(action: photo.captureScreenshot) {
+                        Label("眼镜截图并存到相册", systemImage: "viewfinder")
+                    }
+                    .disabled(photo.active || recorder.active || timelapse.active)
+                    .accessibilityIdentifier("captureGlassesScreenshot")
+                    Button(action: photo.openScreenshotSettings) {
+                        Label("设置眼镜截图权限", systemImage: "gearshape")
                     }
                     .disabled(photo.active || recorder.active || timelapse.active)
                     Button(action: photo.syncAlbum) {
@@ -78,6 +143,11 @@ struct AssistantView: View {
                         VideoPanoramaView()
                     } label: {
                         Label("从视频生成全景", systemImage: "pano")
+                    }
+                    NavigationLink {
+                        GuidedPanoramaView()
+                    } label: {
+                        Label("球形全景 · 水平一圈", systemImage: "globe")
                     }
                     NavigationLink {
                         SlowMotionView()
@@ -97,7 +167,7 @@ struct AssistantView: View {
                 } header: {
                     Text("拍照")
                 } footer: {
-                    Text("原片传输和相册同步需要同一 Wi-Fi。相册同步需要更新眼镜端配套程序。")
+                    Text("原片传输和相册同步需要同一 Wi-Fi。相册同步需要更新眼镜端配套程序。眼镜截图需首次在眼镜授权，传图时请连接同一 Wi-Fi。")
                 }
                 Section("眼镜便签与日程") {
                     NavigationLink(value: OrganizerView.Kind.memos) {
@@ -123,6 +193,22 @@ struct AssistantView: View {
                         ShareLink(item: file) { Label("分享最近的录音", systemImage: "square.and.arrow.up") }
                     }
                 }
+            }
+            .overlay(alignment: .top) {
+                if photo.screenshotSuccess != nil {
+                    Label(PhotoActions.screenshotSuccessMessage, systemImage: "checkmark.circle.fill")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("screenshotSavedBanner")
+                }
+            }
+            .sensoryFeedback(trigger: photo.screenshotSuccess) { _, new in
+                new == nil ? nil : .success
             }
             .navigationTitle("乐奇助手")
             .onChange(of: connection.bluetoothConnected) { _, connected in

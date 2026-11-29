@@ -89,9 +89,11 @@ nonisolated struct VideoPanorama {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 640, height: 640)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
+        generator.maximumSize = CGSize(width: 1600, height: 1600)
+        let watermarkBand = try await sourceWatermarkBand(using: generator, duration: duration)
+        generator.maximumSize = CGSize(width: 640, height: 640)
 
         // Cover the whole timeline. Batching bounds decoded-frame memory for long clips.
         let count = Int(min(12_000, max(2, ceil(duration * 6))))
@@ -122,8 +124,9 @@ nonisolated struct VideoPanorama {
                     decoded.append((actualTime, image))
                 }
             }
-            for (time, image) in decoded.sorted(by: { $0.time < $1.time }) {
+            for (time, source) in decoded.sorted(by: { $0.time < $1.time }) {
                 try Task.checkCancellation()
+                let image = trimBottom(of: source, by: watermarkBand)
                 guard let luma = autoreleasepool(invoking: { Luma(image) }) else { continue }
                 let frame = Frame(image: image, time: time, luma: luma)
                 if luma.sharpness > (sharpest?.luma.sharpness ?? -1) { sharpest = frame }
@@ -162,7 +165,8 @@ nonisolated struct VideoPanorama {
         generator.maximumSize = CGSize(width: 1600, height: 1600)
         await progress(0.8)
         if let first = best.first, let last = best.last,
-           let panorama = try await stitch(best, basis: bestSize, generator: generator, progress: progress) {
+           let panorama = try await stitch(best, basis: bestSize, generator: generator,
+                                           watermarkBand: watermarkBand, progress: progress) {
             let result = try encode(panorama, frames: best.count, date: date, duration: duration,
                                     matched: first.time.seconds ... last.time.seconds)
             await progress(1)
@@ -170,7 +174,8 @@ nonisolated struct VideoPanorama {
         }
 
         guard let sharpest else { throw Failure.noFrames }
-        let image = (try? await generator.image(at: sharpest.time).image) ?? sharpest.image
+        let source = try? await generator.image(at: sharpest.time).image
+        let image = source.map { trimBottom(of: $0, by: watermarkBand) } ?? sharpest.image
         try Task.checkCancellation()
         let width = image.width
         let height = min(image.height, Int(Double(width) * 9 / 16))
@@ -179,6 +184,47 @@ nonisolated struct VideoPanorama {
         let result = try encode(cropped, frames: 1, date: date, duration: duration)
         await progress(1)
         return result
+    }
+
+    private func sourceWatermarkBand(using generator: AVAssetImageGenerator, duration: Double) async throws -> CGFloat {
+        // A baked-in mark moves with each warped frame and gets repeated at the seams.
+        // Check for the Rokid title in its fixed lower-left position before matching frames.
+        var sightings: [CGRect] = []
+        for fraction in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            try Task.checkCancellation()
+            let time = CMTime(seconds: duration * fraction, preferredTimescale: 600)
+            guard let image = try? await generator.image(at: time).image else { continue }
+            let request = VNRecognizeTextRequest()
+            request.regionOfInterest = CGRect(x: 0, y: 0, width: 0.65, height: 0.25)
+            request.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: image).perform([request])
+            guard let mark = request.results?.first(where: { observation in
+                let title = observation.topCandidates(1).first?.string.lowercased().filter { $0.isLetter }
+                return title?.contains("rokidglasses") == true && observation.boundingBox.minX < 0.12
+            })?.boundingBox else { continue }
+            if let previous = sightings.first(where: { abs($0.minX - mark.minX) < 0.025 && abs($0.maxY - mark.maxY) < 0.025 }) {
+                // The capture timestamp is below the title and belongs to the same band.
+                return max(previous.maxY, mark.maxY) + 0.012
+            }
+            sightings.append(mark)
+        }
+        try Task.checkCancellation()
+        return 0
+    }
+
+    private func trimBottom(of image: CGImage, by fraction: CGFloat) -> CGImage {
+        guard fraction > 0 else { return image }
+        let height = Int(floor(CGFloat(image.height) * (1 - fraction)))
+        return image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: height)) ?? image
+    }
+
+    func matchedDisplacement(from previous: CGImage, to next: CGImage) -> SIMD2<Float>? {
+        guard let a = Luma(previous), let b = Luma(next), a.deviation >= 8, b.deviation >= 8 else { return nil }
+        let p = Frame(image: previous, time: .zero, luma: a)
+        let n = Frame(image: next, time: .zero, luma: b)
+        let center = SIMD2(Float(next.width) / 2, Float(next.height) / 2)
+        guard let alignment = align(n, to: p), let moved = project(alignment, center) else { return nil }
+        return moved - center
     }
 
     private func align(_ next: Frame, to previous: Frame) -> simd_float3x3? {
@@ -312,13 +358,13 @@ nonisolated struct VideoPanorama {
         return Layout(layers: layers, origin: SIMD2(minX, minY), width: maxX - minX, height: outputHeight)
     }
 
-    private func stitch(_ frames: [Placement], basis: CGSize, generator: AVAssetImageGenerator,
+    private func stitch(_ frames: [Placement], basis: CGSize, generator: AVAssetImageGenerator, watermarkBand: CGFloat,
                         progress: @Sendable (Double) async -> Void) async throws -> CGImage? {
         // A single perspective plane stretches the ends of a wide sweep. Keep the
         // same verified matches in a translation layout if that projection fails.
         guard let plan = layout(frames, basis: basis, perspective: true) ?? layout(frames, basis: basis, perspective: false),
               let firstLayer = plan.layers.first else { return nil }
-        let firstImage = try await generator.image(at: firstLayer.time).image
+        let firstImage = trimBottom(of: try await generator.image(at: firstLayer.time).image, by: watermarkBand)
         let scale = min(Float(firstImage.width) / Float(basis.width), 6500 / plan.width)
         let rect = CGRect(x: 0, y: 0, width: CGFloat(floor(plan.width * scale)),
                           height: CGFloat(floor(plan.height * scale)))
@@ -328,7 +374,8 @@ nonisolated struct VideoPanorama {
         var coveredThrough = Float(0)
         for (index, layer) in plan.layers.enumerated() {
             try Task.checkCancellation()
-            let image = index == 0 ? firstImage : try await generator.image(at: layer.time).image
+            let image = index == 0 ? firstImage
+                : trimBottom(of: try await generator.image(at: layer.time).image, by: watermarkBand)
             let points = layer.corners.map {
                 CGPoint(x: CGFloat(($0.x - plan.origin.x) * scale), y: CGFloat(($0.y - plan.origin.y) * scale))
             }

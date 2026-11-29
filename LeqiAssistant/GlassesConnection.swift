@@ -22,6 +22,18 @@ enum GlassesSDK {
         CxrClient.shared.auth.isAuthenticated() && RGCxrClientBLE.shared.isConnected
     }
 
+    private static var screenshotBridgeKey: String? {
+        RGCxrClientBLE.shared.connectedDeviceName.map { "backgroundScreenshotBridge.\($0)" }
+    }
+
+    static var hasScreenshotBridge: Bool {
+        screenshotBridgeKey.map { UserDefaults.standard.bool(forKey: $0) } ?? false
+    }
+
+    static func markScreenshotBridgeReady() {
+        if let key = screenshotBridgeKey { UserDefaults.standard.set(true, forKey: key) }
+    }
+
     static func waitUntilConnected() async throws -> Bool {
         configure()
         let clock = ContinuousClock()
@@ -107,8 +119,7 @@ final class GlassesConnection: ObservableObject {
                 UIApplication.shared.open(url)
             }
         } else if openAttempt == nil {
-            attemptedOpen = false
-            update()
+            openGlassesApp()
         }
     }
 
@@ -134,7 +145,14 @@ final class GlassesConnection: ObservableObject {
             status = "正在等待眼镜连接…"
             return
         }
-        if !attemptedOpen { openGlassesApp() }
+        if !attemptedOpen {
+            if GlassesSDK.hasScreenshotBridge {
+                attemptedOpen = true
+                status = "眼镜已连接。"
+            } else {
+                openGlassesApp()
+            }
+        }
     }
 
     private func refreshAuthorization() {

@@ -139,6 +139,7 @@ public final class MainActivity extends Activity {
     };
 
     private void handleSingleFingerTap() {
+        if (cameraPreview != null) { cameraPreview.stop("closed"); return; }
         if (updateChecking) { bridgeState = "更新处理中"; updateLabel(); return; }
         if (voiceInProgress) { bridgeState = diaryMode ? "正在处理日记" : "正在处理语音"; updateLabel(); return; }
         tapCount++;
@@ -303,17 +304,10 @@ public final class MainActivity extends Activity {
     }
 
     private boolean sendVoiceEvent(String message) {
-        try {
-            Caps event = new Caps();
-            event.write("message");
-            event.write(message);
-            int result = bridge.sendMessage("rk_custom_key", event);
-            lastMessageResult = result;
-            if (result == 0) return true;
-            bridgeState = "联系手机失败 " + result + "，请打开眼镜家居重连";
-            return false;
-        } catch (Throwable ignored) { }
-        bridgeState = "未能联系手机";
+        int result = sendProcessReply(message);
+        lastMessageResult = result;
+        if (result == 0) return true;
+        bridgeState = "联系手机失败 " + result + "，请打开眼镜家居重连";
         return false;
     }
 
@@ -640,6 +634,7 @@ public final class MainActivity extends Activity {
 
     private void initializeCxrBridge(boolean reconnect) {
         bridgeOwner = this;
+        processContext = getApplicationContext();
         try {
             boolean create = processBridge == null || reconnect;
             if (create) {
@@ -653,6 +648,25 @@ public final class MainActivity extends Activity {
             android.util.Log.w("LeqiCxr", "companion subscription failed: " + error.getClass().getSimpleName());
         }
         updateLabel();
+    }
+
+    private static volatile Context processContext;
+
+    static void ensureProcessBridge(Context context) {
+        processContext = context.getApplicationContext();
+        if (processBridge == null) processBridge = createProcessBridge();
+    }
+
+    static int sendProcessReply(String message) {
+        if (processBridge == null) return CXRServiceBridge.EFAULT;
+        try {
+            Caps event = new Caps();
+            event.write("message");
+            event.write(message);
+            return processBridge.sendMessage("rk_custom_key", event);
+        } catch (RuntimeException | LinkageError ignored) {
+            return CXRServiceBridge.EFAULT;
+        }
     }
 
     private static CXRServiceBridge createProcessBridge() {
@@ -695,8 +709,22 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException | LinkageError ignored) { }
         int custom = shared.subscribe("rk_custom_client", (CXRServiceBridge.MsgCallback) (name, args, bytes) -> {
             if (processBridge != shared) return;
+            String message = bytes == null ? "" : findMessage(new String(bytes, StandardCharsets.UTF_8));
+            if (message.isEmpty()) message = findInCaps(args, 0);
+            if (message.startsWith(GlassesBluetoothPlayback.PAUSE)) {
+                GlassesBluetoothPlayback.pause(processContext, message.replaceAll("[^a-zA-Z0-9_:].*", ""));
+                return;
+            }
+            if (message.startsWith(GlassesBluetoothAudio.INFO)) {
+                GlassesBluetoothAudio.read(processContext, message.replaceAll("[^a-zA-Z0-9_:].*", ""));
+                return;
+            }
+            if (message.startsWith(GlassesScreenshotService.COMMAND)) {
+                GlassesScreenshotService.receive(message.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
+                return;
+            }
             MainActivity owner = bridgeOwner;
-            if (owner != null) owner.receiveCustomMessage(args, bytes);
+            if (owner != null) owner.receiveCustomMessage(message, args, bytes);
         });
         if (schedule != 0 || custom != 0) throw new IllegalStateException("CXR channels " + schedule + " / " + custom);
         return shared;
@@ -780,14 +808,105 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException ignored) { }
     }
 
-    private void receiveCustomMessage(Caps args, byte[] bytes) {
-        String message = bytes == null ? "" : findMessage(new String(bytes, StandardCharsets.UTF_8));
-        if (message.isEmpty()) message = findInCaps(args, 0);
-        final String received = message;
+    private android.app.AlertDialog screenshotSetupDialog;
+
+    private void showScreenshotSetup() {
+        if (isFinishing() || isDestroyed() || (screenshotSetupDialog != null && screenshotSetupDialog.isShowing())) return;
+        screenshotSetupDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("设置截图权限")
+                .setMessage("开启「乐奇助手截图」后，只有你在手机点击截图时才会读取眼镜屏幕，并将这一张图片传给你的 iPhone。可以随时在设置里关闭。")
+                .setPositiveButton("打开设置", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (android.content.ActivityNotFoundException error) {
+                        bridgeState = "当前系统无法打开无障碍设置";
+                        updateLabel();
+                    }
+                })
+                .setNegativeButton("取消", (dialog, which) -> {})
+                .show();
+    }
+
+    private static final int CAMERA_PREVIEW_PERMISSION = 146;
+    private GlassesCameraPreview.Request pendingCameraPreview;
+    private GlassesCameraPreview cameraPreview;
+    private boolean previewKeepsScreenOn;
+    private String lastStoppedCameraId;
+
+    private void requestCameraPreview(String message) {
+        GlassesCameraPreview.Request request = GlassesCameraPreview.Request.parse(message);
+        if (request == null) return;
+        if (request.id.equals(lastStoppedCameraId)) {
+            java.util.Arrays.fill(request.key, (byte) 0);
+            return;
+        }
+        if (pendingCameraPreview != null || cameraPreview != null) {
+            String existing = pendingCameraPreview != null ? pendingCameraPreview.id : cameraPreview.id;
+            if (!existing.equals(request.id)) sendVoiceEvent("CAMERA_LIVE_ISSUE:" + request.id + ":busy");
+            java.util.Arrays.fill(request.key, (byte) 0);
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingCameraPreview = request;
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PREVIEW_PERMISSION);
+        } else {
+            startCameraPreview(request);
+        }
+    }
+
+    private void startCameraPreview(GlassesCameraPreview.Request request) {
+        previewKeepsScreenOn = (getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0;
+        if (previewKeepsScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        cameraPreview = new GlassesCameraPreview(this, request, (preview, reason) -> runOnUiThread(() -> {
+            if (cameraPreview != preview) return;
+            cameraPreview = null;
+            lastStoppedCameraId = preview.id;
+            if (previewKeepsScreenOn) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            previewKeepsScreenOn = false;
+            updateLabel();
+            if (reason != null) sendVoiceEvent("CAMERA_LIVE_ISSUE:" + preview.id + ":" + reason);
+        }));
+        updateLabel();
+        cameraPreview.start();
+    }
+
+    private void stopCameraPreview(String id, String reason) {
+        if (id != null && id.matches("[a-f0-9]{32}")) lastStoppedCameraId = id;
+        if (pendingCameraPreview != null && (id == null || pendingCameraPreview.id.equals(id))) {
+            java.util.Arrays.fill(pendingCameraPreview.key, (byte) 0);
+            pendingCameraPreview = null;
+        }
+        if (cameraPreview != null && (id == null || cameraPreview.id.equals(id))) cameraPreview.stop(reason);
+    }
+
+    private void receiveCustomMessage(String received, Caps args, byte[] bytes) {
         final String diagnostic = "未识别 内容项 " + (args == null ? "无" : args.size()) + " 字节 " + (bytes == null ? 0 : bytes.length);
         runOnUiThread(() -> {
             if (bridgeOwner != this) return;
             messageCount++;
+            if (received.startsWith(GlassesCameraPreview.START)) {
+                requestCameraPreview(received.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
+                return;
+            }
+            if (received.startsWith(GlassesCameraPreview.STOP)) {
+                stopCameraPreview(received.substring(GlassesCameraPreview.STOP.length()).replaceAll("[^a-f0-9].*", ""), null);
+                return;
+            }
+            if (received.startsWith(GlassesBluetoothAudio.SETTINGS)) {
+                String id = received.substring(GlassesBluetoothAudio.SETTINGS.length()).replaceAll("[^a-f0-9].*", "");
+                if (!id.matches("[a-f0-9]{32}")) return;
+                try {
+                    startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+                    sendVoiceEvent("AUDIO_BT_SETTINGS:" + id + ":opened");
+                } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
+                    sendVoiceEvent("AUDIO_BT_SETTINGS:" + id + ":unavailable");
+                }
+                return;
+            }
+            if (received.startsWith("PHOTO_SCREENSHOT_SETUP")) {
+                showScreenshotSetup();
+                return;
+            }
             if (received.startsWith(SystemDataMirror.REQUEST)) {
                 String reply = systemDataMirror.reply(received, scheduleMirror, scheduleReceived);
                 boolean sent = reply != null && sendVoiceEvent(reply);
@@ -796,7 +915,8 @@ public final class MainActivity extends Activity {
                 return;
             } else if ((received.startsWith("PHOTO_NATIVE_PARALLEL:") || received.startsWith("PHOTO_NATIVE_BENCH:") || received.startsWith("PHOTO_ALBUM_NEXT:")
                     || received.startsWith(NativePhotoParallelTransfer.TIMELAPSE_NEXT)
-                    || received.startsWith(NativePhotoParallelTransfer.TIMELAPSE_MARK))) {
+                    || received.startsWith(NativePhotoParallelTransfer.TIMELAPSE_MARK)
+                    || received.startsWith(TimelapsePhotoCleanup.COMMAND))) {
                 if (nativePhotoParallelTransfer == null) nativePhotoParallelTransfer = new NativePhotoParallelTransfer(MainActivity.this,
                         response -> runOnUiThread(() -> sendVoiceEvent(response)));
                 nativePhotoParallelTransfer.start(received.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
@@ -931,7 +1051,7 @@ public final class MainActivity extends Activity {
     private static String findMessage(String text) {
         if (text == null) return "";
         int start = -1;
-        for (String prefix : new String[]{SystemDataMirror.REQUEST, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
+        for (String prefix : new String[]{SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
             int candidate = text.indexOf(prefix);
             if (candidate >= 0 && (start < 0 || candidate < start)) start = candidate;
         }
@@ -1149,7 +1269,8 @@ public final class MainActivity extends Activity {
         String memo = systemDataMirror.memoPreview();
         memoView.setVisibility(diaryMode || memo.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         memoView.setText(memo);
-        label.setText(bridgeState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.56");
+        String shownState = cameraPreview == null ? bridgeState : "相机画面正在传给手机 · 轻点结束";
+        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.62");
         if (previewUntil > android.os.SystemClock.elapsedRealtime()) {
             label.removeCallbacks(publishPreview); label.postDelayed(publishPreview, 300);
         }
@@ -1169,15 +1290,28 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == 43 && bridge != null) reportCalendarProviders();
+        if (requestCode == CAMERA_PREVIEW_PERMISSION && pendingCameraPreview != null) {
+            GlassesCameraPreview.Request request = pendingCameraPreview;
+            pendingCameraPreview = null;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && !isFinishing()) {
+                startCameraPreview(request);
+            } else {
+                java.util.Arrays.fill(request.key, (byte) 0);
+                sendVoiceEvent("CAMERA_LIVE_ISSUE:" + request.id + ":permission");
+            }
+        }
     }
 
     @Override protected void onPause() {
+        if (cameraPreview != null) cameraPreview.stop("closed");
         label.removeCallbacks(finishTapSequence); tapCount = 0;
         super.onPause();
     }
 
     @Override protected void onDestroy() {
+        stopCameraPreview(null, "closed");
         if (bridgeOwner == this) bridgeOwner = null;
+        if (screenshotSetupDialog != null) screenshotSetupDialog.dismiss();
         label.removeCallbacks(photoLinkSend);
         label.removeCallbacks(finishTapSequence);
         label.removeCallbacks(publishPreview);

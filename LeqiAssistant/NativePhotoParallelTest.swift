@@ -54,6 +54,7 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
     private let client: any RGCxrClient
     private let parts: Int
     private let benchmark: Bool
+    private let screenshot: Bool
     private let albumAfter: Int64?
     private let albumThrough: Int64?
     private let openCompanion: Bool
@@ -71,9 +72,10 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
     private var finished = false
     private var accepted = false
     init(client: any RGCxrClient, parts: Int = 4, benchmark: Bool = false, albumAfter: Int64? = nil,
-         albumThrough: Int64? = nil, openCompanion: Bool = true) {
+         albumThrough: Int64? = nil, openCompanion: Bool = true, screenshot: Bool = false) {
         self.client = client
-        self.parts = parts
+        self.parts = screenshot ? 1 : parts
+        self.screenshot = screenshot
         self.benchmark = benchmark
         self.albumAfter = albumAfter
         self.albumThrough = albumThrough
@@ -84,10 +86,13 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
         // Explicitly take the picture first. Never trigger a second capture if
         // the subsequent transfer fails or the phone lacks Wi-Fi.
         let captureMillis = Int64(Date().timeIntervalSince1970 * 1000)
-        let takesPhoto = !benchmark && albumAfter == nil
+        let takesPhoto = !screenshot && !benchmark && albumAfter == nil
         if takesPhoto { client.takePhoto() }
         if takesPhoto { NSLog("[即时分片拍照] 已请求原生快门，耗时 %.2f 秒", Date().timeIntervalSince(startedAt)) }
-        guard let host = Self.wifiAddress() else { NSLog("[即时分片拍照] 手机没有 Wi-Fi 地址"); return .failure(takesPhoto ? "已触发原生拍照；手机未连接 Wi-Fi，照片留在眼镜中。" : "手机未连接 Wi-Fi，无法同步眼镜相册。") }
+        guard let host = Self.wifiAddress() else {
+            if screenshot { return .failure("请让 iPhone 和眼镜连接同一 Wi-Fi。") }
+            NSLog("[即时分片拍照] 手机没有 Wi-Fi 地址"); return .failure(takesPhoto ? "已触发原生拍照；手机未连接 Wi-Fi，照片留在眼镜中。" : "手机未连接 Wi-Fi，无法同步眼镜相册。") }
+        let transferFailure = screenshot ? "眼镜截图传输失败，请检查 Wi-Fi 后重试。" : "照片定位或传输失败，照片留在眼镜中。"
         let maxBytes = 16 * 1024 * 1024 + (albumAfter == nil ? 0 : MemoryLayout<Int64>.size)
         return await withCheckedContinuation { continuation in
             let finish: (Outcome) -> Void = { [self] result in
@@ -149,12 +154,12 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
                                                       let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
                                                       let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
                                                       width > 0, height > 0,
-                                                      albumAfter != nil || (width >= 2000 && height >= 2000)
+                                                      screenshot || albumAfter != nil || (width >= 2000 && height >= 2000)
                                                 else { throw CocoaError(.fileReadCorruptFile) }
                                                 finish(.success(image))
                                             }
-                                        } catch { finish(.failure("照片分片校验失败，照片留在眼镜中。")) }
-                                    } else if error != nil { finish(.failure("照片分片传输中断，照片留在眼镜中。")) }
+                                        } catch { finish(.failure(screenshot ? transferFailure : "照片分片校验失败，照片留在眼镜中。")) }
+                                    } else if error != nil { finish(.failure(screenshot ? transferFailure : "照片分片传输中断，照片留在眼镜中。")) }
                                     else { receiveMore() }
                                 }
                             }
@@ -174,7 +179,17 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
                                     if !self.accepted { NSLog("[即时分片拍照] 眼镜已确认传输请求") }; self.accepted = true
                                 } else if self.albumAfter != nil && message.contains("PARALLEL_PHOTO_EMPTY:\(self.id)") { finish(.empty)
                                 } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):permission") { finish(.failure("请在眼镜允许照片访问；本次照片留在眼镜中。")) }
-                                else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):") { finish(.failure("照片定位或传输失败，照片留在眼镜中。")) }
+                                else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):screenshot_permission") {
+                                    finish(.failure("请先点「设置眼镜截图权限」，在眼镜上开启「乐奇助手截图」。"))
+                                } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):secure_window") {
+                                    finish(.failure("当前眼镜界面受系统保护，无法截图。"))
+                                } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):capture") {
+                                    finish(.failure("眼镜未能截屏，请保持亮屏后重试。"))
+                                } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):unsupported") {
+                                    finish(.failure("这台眼镜的系统不支持截图。"))
+                                } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):busy") {
+                                    finish(.failure("上一张截图仍在传输，请稍后重试。"))
+                                } else if message.contains("PARALLEL_PHOTO_ERROR:\(self.id):") { finish(.failure(transferFailure)) }
                             }
                             subscriptions.append(client.notifyEventPublisher.receive(on: DispatchQueue.main).sink { event in
                                 for data in [event.payload, event.payloadEx].compactMap({ $0 }) { if let s = String(data: data, encoding: .utf8) { inspect(s) } }
@@ -183,7 +198,7 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
                             DispatchQueue.main.asyncAfter(deadline: .now()+0.3) { [self] in
                                 guard !finished else { return }
                                 let k = key.withUnsafeBytes { Data($0).base64EncodedString() }.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-                                let commandName = albumThrough != nil ? "PHOTO_TIMELAPSE_NEXT"
+                                let commandName = screenshot ? "PHOTO_SCREENSHOT" : albumThrough != nil ? "PHOTO_TIMELAPSE_NEXT"
                                     : albumAfter != nil ? "PHOTO_ALBUM_NEXT" : benchmark ? "PHOTO_NATIVE_BENCH" : "PHOTO_NATIVE_PARALLEL"
                                 let suffix = (albumAfter.map { ":\($0)" } ?? (benchmark ? ":\(parts)" : ""))
                                     + (albumThrough.map { ":\($0)" } ?? "")
@@ -198,21 +213,24 @@ struct GlassesPhotoSpeedTestIntent: AppIntent {
                                     }
                                 }
                                 sendIfNeeded(benchmark ? 4 : 6)
-                                if openCompanion && (!benchmark || parts == 1) {
+                                if !screenshot && openCompanion && (!benchmark || parts == 1) {
                                     NSLog("[即时分片拍照] 请求启动眼镜传输程序")
                                     client.openApp(activityName: GlassesSDK.glassesActivity, url: "") { success in
                                         NSLog("[即时分片拍照] 眼镜启动回调: %@", success ? "成功" : "失败")
                                     }
                                 }
                             }
-                        case .failed: finish(.failure("手机本地网络不可用，照片留在眼镜中。"))
+                        case .failed: finish(.failure(screenshot ? transferFailure : "手机本地网络不可用，照片留在眼镜中。"))
                         default: break
                         }
                     }
                 }
                 socket.start(queue: .main)
-                DispatchQueue.main.asyncAfter(deadline: .now()+24) { finish(.failure("照片传输超时，照片留在眼镜中。")) }
-            } catch { finish(.failure("无法建立传输，照片留在眼镜中。")) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (screenshot ? 12 : 24)) {
+                    let message = self.accepted ? transferFailure : "眼镜未回应截图请求，请检查眼镜配套版本和截图权限。"
+                    finish(.failure(self.screenshot ? message : "照片传输超时，照片留在眼镜中。"))
+                }
+            } catch { finish(.failure(screenshot ? transferFailure : "无法建立传输，照片留在眼镜中。")) }
         }
     }
     static func wifiAddress() -> String? {

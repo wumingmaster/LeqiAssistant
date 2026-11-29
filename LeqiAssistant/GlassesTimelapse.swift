@@ -27,7 +27,7 @@ struct TimelapsePlan {
 @MainActor
 final class GlassesTimelapse: ObservableObject {
     enum Phase: Equatable {
-        case idle, preparing, capturing, stopping, importing, exporting
+        case idle, preparing, capturing, stopping, importing, exporting, cleaning
     }
 
     struct CaptureResult: Codable {
@@ -52,6 +52,12 @@ final class GlassesTimelapse: ObservableObject {
     @Published private(set) var latestVideo: URL?
     @Published private(set) var saving = false
     @Published private(set) var lastResult: CaptureResult?
+    @Published private(set) var cleanupReceipt: TimelapseCleanupReceipt?
+
+    private static let cleanupReceiptKey = "timelapse.cleanupReceipt"
+    private var capturedDevice: String?
+    private var encodedPhotos: [TimelapseCleanupReceipt.Photo] = []
+    private var cleanupInterrupted = false
 
     private static let lastResultKey = "timelapse.lastResult"
     private var lastSnapshotCount: Int?
@@ -73,6 +79,9 @@ final class GlassesTimelapse: ObservableObject {
         if let video = try? Self.videoDirectory().appendingPathComponent("眼镜延时摄影.mp4"),
            FileManager.default.fileExists(atPath: video.path) {
             latestVideo = video
+            if let data = UserDefaults.standard.data(forKey: Self.cleanupReceiptKey) {
+                cleanupReceipt = try? JSONDecoder().decode(TimelapseCleanupReceipt.self, from: data)
+            }
         }
     }
 
@@ -90,6 +99,8 @@ final class GlassesTimelapse: ObservableObject {
         availableFrames = 0
         lastSnapshotCount = nil
         downloadedFrames = 0
+        capturedDevice = nil
+        encodedPhotos = []
         videoFrames = nil
         finishImportRequested = false
         status = "正在连接眼镜…"
@@ -112,6 +123,7 @@ final class GlassesTimelapse: ObservableObject {
     }
 
     func appDidEnterBackground() {
+        if phase == .cleaning { cleanupInterrupted = true }
         requestStop("乐奇助手进入后台，已结束拍摄。")
         if active, backgroundTask == .invalid {
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "FinishGlassesTimelapse") { [weak self] in
@@ -155,6 +167,68 @@ final class GlassesTimelapse: ObservableObject {
         }
     }
 
+    func deleteLatestOriginals() {
+        guard !active, !saving, let receipt = cleanupReceipt, !receipt.photos.isEmpty, let latestVideo else { return }
+        guard !ShortcutPhotoCapture.running, GlassesSDK.isConnected else {
+            status = "请连上眼镜并结束其他操作后再试。"
+            return
+        }
+        ShortcutPhotoCapture.running = true
+        phase = .cleaning
+        cleanupInterrupted = false
+        status = "正在核对最近的视频…"
+        Task { await deleteOriginals(receipt, matching: latestVideo) }
+    }
+
+    private func deleteOriginals(_ receipt: TimelapseCleanupReceipt, matching video: URL) async {
+        defer {
+            phase = .idle
+            ShortcutPhotoCapture.running = false
+            endBackgroundTask()
+        }
+        guard (try? await TimelapseCleanupReceipt.digest(of: video)) == receipt.videoDigest else {
+            setCleanupReceipt(nil)
+            status = "最近的视频已改变或无法读取，眼镜原片已保留。"
+            return
+        }
+        var remaining = receipt
+        var processed = 0
+        var deleted = 0
+        var missing = 0
+        var changed = 0
+        var problem: String?
+        for photo in receipt.photos.reversed() {
+            if cleanupInterrupted {
+                problem = "删除已暂停，可返回页面继续。"
+                break
+            }
+            status = "正在删除眼镜原片，剩余 \(remaining.photos.count) 张…"
+            switch await TimelapsePhotoMark.delete(device: receipt.device, photoID: photo.id, digest: photo.digest) {
+            case .deleted: deleted += 1
+            case .missing: missing += 1
+            case .changed: changed += 1
+            case .failure(let message): problem = message
+            }
+            if problem != nil { break }
+            remaining.photos.removeLast()
+            processed += 1
+            // Replaying a completed delete is safe. Checkpoint in batches so
+            // long sessions don't re-encode a large receipt for every frame.
+            if processed.isMultiple(of: 16) { setCleanupReceipt(remaining) }
+        }
+        setCleanupReceipt(remaining.photos.isEmpty ? nil : remaining)
+        var notes = ["已删除 \(deleted) 张眼镜原片。"]
+        if missing > 0 { notes.append("\(missing) 张已不在眼镜相册。") }
+        if changed > 0 { notes.append("\(changed) 张与成片记录不符，已保留。") }
+        if let problem { notes.append(problem) }
+        status = notes.joined(separator: "\n")
+    }
+
+    private func setCleanupReceipt(_ receipt: TimelapseCleanupReceipt?) {
+        cleanupReceipt = receipt
+        UserDefaults.standard.set(receipt.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.cleanupReceiptKey)
+    }
+
     private func capture(_ plan: TimelapsePlan) async {
         let app = UIApplication.shared
         let idleTimerWasDisabled = app.isIdleTimerDisabled
@@ -186,12 +260,18 @@ final class GlassesTimelapse: ObservableObject {
             status = "正在生成视频…"
             do {
                 try await encoder.finish()
+                let digest = encodedPhotos.isEmpty ? nil : try? await TimelapseCleanupReceipt.digest(of: working)
                 if FileManager.default.fileExists(atPath: output.path) {
                     _ = try FileManager.default.replaceItemAt(output, withItemAt: working)
                 } else {
                     try FileManager.default.moveItem(at: working, to: output)
                 }
                 latestVideo = output
+                if let capturedDevice, let digest, encodedPhotos.count == frames {
+                    setCleanupReceipt(TimelapseCleanupReceipt(device: capturedDevice, videoDigest: digest, photos: encodedPhotos))
+                } else {
+                    setCleanupReceipt(nil)
+                }
                 videoFrames = frames
                 let result = "已生成延时视频，共 \(frames) 帧。"
                 status = [message, result].compactMap { $0 }.joined(separator: "\n")
@@ -219,8 +299,11 @@ final class GlassesTimelapse: ObservableObject {
 
         status = "正在准备眼镜相册…"
         let firstID: Int64
+        let device: String?
         switch await TimelapsePhotoMark.read() {
-        case .snapshot(let snapshot): firstID = snapshot.lastID
+        case .snapshot(let snapshot):
+            firstID = snapshot.lastID
+            device = snapshot.device
         case .failure(let message): return stopReason ?? message
         }
         if let stopReason { return stopReason }
@@ -252,6 +335,7 @@ final class GlassesTimelapse: ObservableObject {
             return "这段时间眼镜相册新增了额外照片，无法确认延时摄影的帧。原片留在眼镜相册。"
         }
 
+        capturedDevice = snapshot.device == device ? device : nil
         availableFrames = snapshot.count
         phase = .importing
         status = "正在从眼镜导入照片…"
@@ -312,6 +396,9 @@ final class GlassesTimelapse: ObservableObject {
                 downloadedFrames += 1
                 do {
                     try await encoder.append(photo)
+                    if capturedDevice != nil {
+                        encodedPhotos.append(TimelapseCleanupReceipt.Photo(id: id, data: photo))
+                    }
                     frames += 1
                     after = id
                 } catch {
