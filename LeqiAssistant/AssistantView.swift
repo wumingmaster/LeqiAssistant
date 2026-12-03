@@ -103,9 +103,9 @@ struct AssistantView: View {
                 }
                 Section {
                     NavigationLink {
-                        GlassesCameraView()
+                        GlassesCameraView(connection: connection)
                     } label: {
-                        Label("眼镜实时取景", systemImage: "video")
+                        Label("眼镜相机取景器", systemImage: "camera.viewfinder")
                     }
                     .disabled(photo.active || recorder.active || timelapse.active)
                     Button {

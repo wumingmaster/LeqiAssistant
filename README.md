@@ -8,6 +8,7 @@
 ## 使用
 
 - 首次点「连接 / 授权眼镜」，在 Hi Rokid 中确认授权。之后打开乐奇助手，会等待 SDK 恢复蓝牙连接，并在连接后打开眼镜端应用。
+- 打开「拍照 → 眼镜相机取景器」，让 iPhone 和眼镜连接同一 Wi-Fi，即可在手机上看眼镜画面。手机快门需眼镜配套 0.63 或更新版本。首次使用时，请点取景页的「授权眼镜」并在 Hi Rokid 确认，在眼镜上允许使用相机。Glasses 2 使用配套 0.65 时会连续自动测光，取景无需先授权读取相册。轻点圆形快门，眼镜保存原片并恢复取景。配套 0.66 会将这张原片自动同步到 iPhone 的「照片」。首次同步时请允许乐奇助手添加照片；若同步中断，可用「同步眼镜相册」补传。
 - 「原生拍照」只触发眼镜快门，由眼镜和 Hi Rokid 管理照片。
 - 「拍照并传到相册」触发一次原生快门，再把眼镜原片通过本地 Wi-Fi 加密传到 iPhone。首次使用时需要允许添加照片和本地网络访问。
 - 「同步眼镜相册」需安装眼镜配套 0.53 或更新版本。它读取眼镜 `DCIM/Camera`，首次处理最近 24 小时的照片，每次最多检查 10 张，保存成功后再推进同步位置。使用本 App 已保存的原片指纹避免重复导入。通过 Hi Rokid 或其他应用导入的照片无法使用本 App 的指纹判断。
@@ -54,13 +55,13 @@ xcodebuild -workspace LeqiAssistant.xcworkspace -scheme LeqiAssistant -destinati
 
 ```sh
 python3 GlassesCompanion/tools/build_dev_apk.py \
-  --code 62 --version 0.62 \
+  --code 66 --version 0.66 \
   --sdk "$ANDROID_SDK_ROOT" \
   --signer-dir "$LEQI_APK_SIGNER_DIR" \
-  --output /tmp/leqi-companion-0.62.apk
+  --output /tmp/leqi-companion-0.66.apk
 ```
 
-连接支持调试的 Rokid 眼镜后，可用 `adb install -r /tmp/leqi-companion-0.62.apk` 安装。仓库只保存源码和构建配置，SDK 文件、签名材料和生成的安装包在本地管理。
+连接支持调试的 Rokid 眼镜后，可用 `adb install -r /tmp/leqi-companion-0.66.apk` 安装。仓库只保存源码和构建配置，SDK 文件、签名材料和生成的安装包在本地管理。
 
 ### 可选的家居和局域网更新
 

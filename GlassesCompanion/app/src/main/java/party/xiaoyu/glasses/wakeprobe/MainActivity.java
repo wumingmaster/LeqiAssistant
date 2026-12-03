@@ -827,7 +827,7 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    private static final int CAMERA_PREVIEW_PERMISSION = 146;
+    private static final int CAMERA_PREVIEW_PERMISSION = 147;
     private GlassesCameraPreview.Request pendingCameraPreview;
     private GlassesCameraPreview cameraPreview;
     private boolean previewKeepsScreenOn;
@@ -843,12 +843,21 @@ public final class MainActivity extends Activity {
         if (pendingCameraPreview != null || cameraPreview != null) {
             String existing = pendingCameraPreview != null ? pendingCameraPreview.id : cameraPreview.id;
             if (!existing.equals(request.id)) sendVoiceEvent("CAMERA_LIVE_ISSUE:" + request.id + ":busy");
+            else if (cameraPreview != null) sendVoiceEvent("CAMERA_LIVE_READY:" + request.id + ":shutter");
             java.util.Arrays.fill(request.key, (byte) 0);
             return;
         }
+        java.util.List<String> permissions = new java.util.ArrayList<>();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.CAMERA);
+        }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+        if (!permissions.isEmpty()) {
             pendingCameraPreview = request;
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PREVIEW_PERMISSION);
+            requestPermissions(permissions.toArray(new String[0]), CAMERA_PREVIEW_PERMISSION);
         } else {
             startCameraPreview(request);
         }
@@ -857,7 +866,9 @@ public final class MainActivity extends Activity {
     private void startCameraPreview(GlassesCameraPreview.Request request) {
         previewKeepsScreenOn = (getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0;
         if (previewKeepsScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        cameraPreview = new GlassesCameraPreview(this, request, (preview, reason) -> runOnUiThread(() -> {
+        cameraPreview = new GlassesCameraPreview(this, request,
+                (id, shot, result) -> runOnUiThread(() -> sendVoiceEvent("CAMERA_LIVE_PHOTO:" + id + ":" + shot + ":" + result)),
+                (preview, reason) -> runOnUiThread(() -> {
             if (cameraPreview != preview) return;
             cameraPreview = null;
             lastStoppedCameraId = preview.id;
@@ -868,6 +879,7 @@ public final class MainActivity extends Activity {
         }));
         updateLabel();
         cameraPreview.start();
+        sendVoiceEvent("CAMERA_LIVE_READY:" + request.id + ":shutter");
     }
 
     private void stopCameraPreview(String id, String reason) {
@@ -886,6 +898,13 @@ public final class MainActivity extends Activity {
             messageCount++;
             if (received.startsWith(GlassesCameraPreview.START)) {
                 requestCameraPreview(received.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
+                return;
+            }
+            if (received.startsWith(GlassesCameraPreview.SHUTTER)) {
+                String[] fields = received.substring(GlassesCameraPreview.SHUTTER.length())
+                        .replaceAll("[^a-f0-9:].*", "").split(":", -1);
+                if (fields.length == 2 && cameraPreview != null && cameraPreview.id.equals(fields[0])
+                        && fields[1].matches("[1-9][0-9]{0,8}")) cameraPreview.takePhoto(Integer.parseInt(fields[1]));
                 return;
             }
             if (received.startsWith(GlassesCameraPreview.STOP)) {
@@ -1051,7 +1070,7 @@ public final class MainActivity extends Activity {
     private static String findMessage(String text) {
         if (text == null) return "";
         int start = -1;
-        for (String prefix : new String[]{SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
+        for (String prefix : new String[]{SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesCameraPreview.SHUTTER, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
             int candidate = text.indexOf(prefix);
             if (candidate >= 0 && (start < 0 || candidate < start)) start = candidate;
         }
@@ -1270,7 +1289,7 @@ public final class MainActivity extends Activity {
         memoView.setVisibility(diaryMode || memo.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         memoView.setText(memo);
         String shownState = cameraPreview == null ? bridgeState : "相机画面正在传给手机 · 轻点结束";
-        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.62");
+        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.66");
         if (previewUntil > android.os.SystemClock.elapsedRealtime()) {
             label.removeCallbacks(publishPreview); label.postDelayed(publishPreview, 300);
         }
@@ -1293,7 +1312,7 @@ public final class MainActivity extends Activity {
         if (requestCode == CAMERA_PREVIEW_PERMISSION && pendingCameraPreview != null) {
             GlassesCameraPreview.Request request = pendingCameraPreview;
             pendingCameraPreview = null;
-            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && !isFinishing()) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED && !isFinishing()) {
                 startCameraPreview(request);
             } else {
                 java.util.Arrays.fill(request.key, (byte) 0);

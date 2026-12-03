@@ -43,6 +43,34 @@ enum ShortcutPhotoCapture {
         }
     }
 
+    static func importViewfinderPhoto(_ photoID: Int64) async -> String {
+        let glassesOnly = "原片已保存在眼镜相册。"
+        guard photoID > 0, !running else { return glassesOnly + "其他操作正在进行，稍后可点「同步眼镜相册」。" }
+        running = true
+        defer { running = false }
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ViewfinderPhotoImport")
+        defer { if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) } }
+
+        var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if permission == .notDetermined {
+            permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        }
+        guard permission == .authorized || permission == .limited else {
+            return glassesOnly + "请在 iPhone 设置中允许乐奇助手添加照片，再点「同步眼镜相册」。"
+        }
+        // Restrict the transfer to the ID returned by this shutter. Fetching it cannot trigger another exposure.
+        let transfer = NativePhotoParallelTest(client: CxrClient.shared, parts: 1,
+                                              albumAfter: photoID - 1, albumThrough: photoID, openCompanion: false)
+        switch await transfer.run() {
+        case .success(let jpeg) where transfer.albumPhotoID == photoID:
+            if alreadySaved(jpeg) { return "原片已同步到 iPhone 相册。" }
+            if await saveToPhotos(jpeg) { return "原片已同步到 iPhone 相册。" }
+            return glassesOnly + "iPhone 相册写入失败，稍后可点「同步眼镜相册」。"
+        default:
+            return glassesOnly + "原片传输未完成，请检查 Wi-Fi 后点「同步眼镜相册」。"
+        }
+    }
+
     enum ScreenshotResult {
         case saved
         case failed(String)

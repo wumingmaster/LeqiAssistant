@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
@@ -18,6 +20,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Range;
 import android.util.Size;
 
 import java.io.DataOutputStream;
@@ -37,6 +40,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** One encrypted stream to the phone that requested preview through CXR. */
 final class GlassesCameraPreview {
     static final String START = "CAMERA_LIVE_START:";
+    static final String SHUTTER = "CAMERA_LIVE_SHUTTER:";
     static final String STOP = "CAMERA_LIVE_STOP:";
     private static final String TAG = "LeqiCameraPreview";
     private static final long FRAME_INTERVAL_MS = 125;
@@ -70,7 +74,11 @@ final class GlassesCameraPreview {
 
     interface Ended { void accept(GlassesCameraPreview preview, String reason); }
 
+    interface PhotoResult { void send(String session, int shot, String result); }
+
     final String id;
+    private final Context context;
+    private final PhotoResult photoResult;
     private final CameraManager manager;
     private final Request request;
     private final Ended ended;
@@ -78,7 +86,7 @@ final class GlassesCameraPreview {
     private final Socket socket = new Socket();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final SecureRandom random = new SecureRandom();
-    private final Runnable frameDeadline = () -> stop("camera");
+    private final Runnable frameDeadline = () -> captureFailed("camera");
     private Handler worker;
     private DataOutputStream output;
     private SecretKeySpec key;
@@ -87,10 +95,19 @@ final class GlassesCameraPreview {
     private CameraCaptureSession session;
     private ImageReader reader;
     private CaptureRequest capture;
-    private long requestedAt;
+    private Range<Integer> previewFps;
+    private long lastPreviewAt, firstSensorFrameAt;
+    private boolean exposureSettled;
     private boolean firstFrame = true;
+    // Only the camera worker touches session, reader and shutter state.
+    private Size previewSize, photoSize;
+    private int orientation, lastShot;
+    private String lastShotResult;
+    private boolean takingPhoto;
 
-    GlassesCameraPreview(Context context, Request request, Ended ended) {
+    GlassesCameraPreview(Context context, Request request, PhotoResult photoResult, Ended ended) {
+        this.context = context.getApplicationContext();
+        this.photoResult = photoResult;
         manager = context.getSystemService(CameraManager.class);
         id = request.id;
         this.request = request;
@@ -135,18 +152,28 @@ final class GlassesCameraPreview {
             }
             if (selected == null) { stop("unsupported"); return; }
             StreamConfigurationMap config = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            Size size = selectSize(config == null ? null : config.getOutputSizes(ImageFormat.JPEG));
-            if (size == null) { stop("unsupported"); return; }
-            Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
-            reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.JPEG, 2);
-            reader.setOnImageAvailableListener(this::sendFrame, worker);
+            Size[] sizes = config == null ? null : config.getOutputSizes(ImageFormat.JPEG);
+            if (sizes == null || sizes.length == 0) { stop("unsupported"); return; }
+            photoSize = Collections.max(Arrays.asList(sizes), (a, b) -> Long.compare(
+                    (long) a.getWidth() * a.getHeight(), (long) b.getWidth() * b.getHeight()));
+            previewSize = selectPreviewSize(sizes, photoSize);
+            Range<Integer>[] fpsRanges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (fpsRanges != null) {
+                for (Range<Integer> range : fpsRanges) {
+                    if (range.getUpper() == 15 && (previewFps == null || range.getLower() < previewFps.getLower())) {
+                        previewFps = range;
+                    }
+                }
+            }
+            Integer sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            orientation = sensorOrientation == null ? 0 : sensorOrientation;
             armFrameDeadline();
             manager.openCamera(selected, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice opened) {
                     if (stopped.get() || !worker.post(() -> {
                         if (stopped.get()) { opened.close(); return; }
                         camera = opened;
-                        configure(orientation == null ? 0 : orientation);
+                        configure(previewSize);
                     })) opened.close();
                 }
 
@@ -171,64 +198,148 @@ final class GlassesCameraPreview {
         }
     }
 
-    private static Size selectSize(Size[] sizes) {
-        if (sizes == null) return null;
-        Size preferred = null, smallest = null;
+    private static Size selectPreviewSize(Size[] sizes, Size photo) {
+        Size best = null, smallest = sizes[0];
+        double photoRatio = (double) photo.getWidth() / photo.getHeight();
+        double bestDifference = Double.POSITIVE_INFINITY;
         for (Size size : sizes) {
             int area = size.getWidth() * size.getHeight();
-            if (smallest == null || area < smallest.getWidth() * smallest.getHeight()) smallest = size;
-            if (area <= 640 * 480 && (preferred == null || area > preferred.getWidth() * preferred.getHeight())) {
-                preferred = size;
+            if (area < smallest.getWidth() * smallest.getHeight()) smallest = size;
+            if (area > 640 * 480) continue;
+            double difference = Math.abs((double) size.getWidth() / size.getHeight() - photoRatio);
+            if (best == null || difference < bestDifference || (difference == bestDifference
+                    && area > best.getWidth() * best.getHeight())) {
+                best = size;
+                bestDifference = difference;
             }
         }
-        return preferred == null ? smallest : preferred;
+        return best == null ? smallest : best;
     }
 
-    private void configure(int orientation) {
+    void takePhoto(int shot) {
+        worker.post(() -> {
+            if (stopped.get() || shot < lastShot) return;
+            if (shot == lastShot) {
+                if (lastShotResult != null) photoResult.send(id, shot, lastShotResult);
+                return;
+            }
+            if (lastShot > 0 && lastShotResult == null) {
+                photoResult.send(id, shot, "busy");
+                return;
+            }
+            lastShot = shot;
+            if (firstFrame || session == null) {
+                lastShotResult = "busy";
+                photoResult.send(id, shot, lastShotResult);
+                return;
+            }
+            // Finish the in-flight preview exposure before replacing its output surface.
+            lastShotResult = null;
+        });
+    }
+
+    private void closeSession() {
+        worker.removeCallbacks(frameDeadline);
+        if (session != null) { session.close(); session = null; }
+        if (reader != null) { reader.close(); reader = null; }
+    }
+
+    private void configure(Size size) {
+        if (stopped.get()) return;
         try {
-            CaptureRequest.Builder request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            closeSession();
+            armFrameDeadline();
+            ImageReader target = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.JPEG, 2);
+            reader = target;
+            target.setOnImageAvailableListener(this::sendFrame, worker);
+            int template = takingPhoto ? CameraDevice.TEMPLATE_STILL_CAPTURE : CameraDevice.TEMPLATE_PREVIEW;
+            CaptureRequest.Builder request = camera.createCaptureRequest(template);
+            lastPreviewAt = 0;
+            firstSensorFrameAt = 0;
+            exposureSettled = false;
+            if (!takingPhoto && previewFps != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFps);
             request.addTarget(reader.getSurface());
-            request.set(CaptureRequest.JPEG_QUALITY, (byte) 60);
+            request.set(CaptureRequest.JPEG_QUALITY, (byte) (takingPhoto ? 95 : 60));
             request.set(CaptureRequest.JPEG_ORIENTATION, orientation);
             capture = request.build();
             camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
                     new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession configured) {
-                    if (stopped.get()) { configured.close(); return; }
+                    if (stopped.get() || reader != target) { configured.close(); return; }
                     session = configured;
                     requestFrame();
                 }
 
                 @Override public void onConfigureFailed(CameraCaptureSession configured) {
                     configured.close();
-                    stop("unsupported");
+                    if (reader == target) captureFailed("unsupported");
                 }
             }, worker);
         } catch (CameraAccessException | RuntimeException error) {
-            stop("camera");
+            captureFailed("camera");
         }
     }
 
+    private void captureFailed(String reason) {
+        if (stopped.get()) return;
+        if (takingPhoto) finishPhoto(reason);
+        else stop(reason);
+    }
+
+    private void finishPhoto(String result) {
+        takingPhoto = false;
+        lastShotResult = result;
+        photoResult.send(id, lastShot, result);
+        configure(previewSize);
+    }
+
     private final CameraCaptureSession.CaptureCallback captureCallback = new CameraCaptureSession.CaptureCallback() {
+        @Override public void onCaptureCompleted(CameraCaptureSession completed, CaptureRequest request, TotalCaptureResult result) {
+            if (completed != session || takingPhoto || exposureSettled) return;
+            Integer state = result.get(CaptureResult.CONTROL_AE_STATE);
+            exposureSettled = state != null && (state == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                    || state == CaptureResult.CONTROL_AE_STATE_LOCKED);
+        }
+
         @Override public void onCaptureFailed(CameraCaptureSession failed, CaptureRequest request, CaptureFailure failure) {
-            stop("camera");
+            if (failed == session) captureFailed("camera");
         }
     };
 
     private void requestFrame() {
         if (stopped.get()) return;
         try {
-            requestedAt = SystemClock.elapsedRealtime();
-            session.capture(capture, captureCallback, worker);
+            if (takingPhoto) session.capture(capture, captureCallback, worker);
+            else session.setRepeatingRequest(capture, captureCallback, worker);
         } catch (CameraAccessException | RuntimeException error) {
-            stop("camera");
+            captureFailed("camera");
         }
     }
 
     private void sendFrame(ImageReader source) {
-        if (stopped.get()) return;
+        if (stopped.get() || source != reader) return;
+        if (takingPhoto) {
+            String result;
+            try (Image image = source.acquireNextImage()) {
+                if (image == null) return;
+                long photoID = ViewfinderPhotoStore.save(context, image.getPlanes()[0].getBuffer());
+                result = "saved:" + photoID;
+            } catch (SecurityException error) {
+                result = "permission";
+            } catch (IOException | RuntimeException error) {
+                result = "storage";
+            }
+            finishPhoto(result);
+            return;
+        }
         try (Image image = source.acquireLatestImage()) {
             if (image == null) return;
+            long now = SystemClock.elapsedRealtime();
+            if (firstSensorFrameAt == 0) firstSensorFrameAt = now;
+            // Some cameras omit AE state. Still show their viewfinder after a bounded warm-up.
+            if (!exposureSettled && now - firstSensorFrameAt < 1800) return;
+            if (now - lastPreviewAt < FRAME_INTERVAL_MS) return;
+            lastPreviewAt = now;
             ByteBuffer plane = image.getPlanes()[0].getBuffer();
             if (plane.remaining() > MAX_JPEG_BYTES) { stop("unsupported"); return; }
             byte[] jpeg = new byte[plane.remaining()];
@@ -247,20 +358,25 @@ final class GlassesCameraPreview {
                 firstFrame = false;
                 Log.i(TAG, "First preview frame " + image.getWidth() + "x" + image.getHeight());
             }
-            armFrameDeadline();
-            worker.postDelayed(this::requestFrame,
-                    Math.max(0, FRAME_INTERVAL_MS - (SystemClock.elapsedRealtime() - requestedAt)));
         } catch (IOException error) {
             stop("network");
+            return;
         } catch (Exception error) {
             Log.w(TAG, "Frame encoding failed: " + error.getClass().getSimpleName());
             stop("camera");
+            return;
+        }
+        if (lastShot > 0 && lastShotResult == null) {
+            takingPhoto = true;
+            configure(photoSize);
+        } else {
+            armFrameDeadline();
         }
     }
 
     private void armFrameDeadline() {
         worker.removeCallbacks(frameDeadline);
-        worker.postDelayed(frameDeadline, 6000);
+        worker.postDelayed(frameDeadline, takingPhoto ? 10000 : 6000);
     }
 
     void stop(String reason) {
@@ -268,9 +384,8 @@ final class GlassesCameraPreview {
         try { socket.close(); } catch (IOException ignored) { }
         worker.post(() -> {
             worker.removeCallbacksAndMessages(null);
-            if (session != null) session.close();
+            closeSession();
             if (camera != null) camera.close();
-            if (reader != null) reader.close();
             Arrays.fill(request.key, (byte) 0);
             key = null;
             thread.quitSafely();

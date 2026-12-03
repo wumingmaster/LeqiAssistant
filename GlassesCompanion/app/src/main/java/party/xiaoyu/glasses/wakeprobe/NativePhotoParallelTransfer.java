@@ -81,7 +81,9 @@ final class NativePhotoParallelTransfer {
         if (parts != 1 && parts != 2 && parts != 4 && parts != 8) return;
         if (port < 1 || port > 65535) { reject(id, "address"); return; }
         if (at < System.currentTimeMillis()-30000 || at > System.currentTimeMillis()+3000) { reject(id, "clock"); return; }
-        if (activity.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+        // The viewfinder can read its own newly committed URI without requesting access to the whole album.
+        final boolean lastViewfinderPhoto = timelapse && through == after + 1 && ViewfinderPhotoStore.isLastSaved(through);
+        if (!lastViewfinderPhoto && activity.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, 145);
             reply.send("PARALLEL_PHOTO_ERROR:"+id+":permission"); return;
         }
@@ -98,7 +100,7 @@ final class NativePhotoParallelTransfer {
                 byte[] image;
                 if (benchmark) { image = new byte[3*1024*1024]; Arrays.fill(image, (byte) 65); }
                 else if (album) {
-                    long photoId = nextAlbumPhoto(after, at, through, timelapse);
+                    long photoId = lastViewfinderPhoto ? through : nextAlbumPhoto(after, at, through, timelapse);
                     if (photoId < 0) {
                         finish(id, "PARALLEL_PHOTO_EMPTY:" + id);
                         android.util.Log.i("ParallelPhoto", "album has no more photos");
