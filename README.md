@@ -1,8 +1,9 @@
 # 乐奇助手
 
-乐奇助手包含 iPhone App 和 Rokid 眼镜配套。手机通过 Rokid SDK 发送拍照、相册同步和录音指令，眼镜配套负责读取眼镜相册并在本地网络上传输原片。
+乐奇助手包含 iPhone App、Android App 和 Rokid 眼镜配套。手机通过 Rokid SDK 发送拍照、相册同步和录音指令，眼镜配套负责读取眼镜相册并在本地网络上传输原片。
 
 - `LeqiAssistant/` 是 iPhone App 源码，要求 iOS 17 或更高版本。
+- `Android/` 是 Android 手机 App 源码，支持眼镜取景、拍照原片同步、录音、只读便签日程与 Home Assistant 数据同步。
 - `GlassesCompanion/app/` 是眼镜配套源码，`GlassesCompanion/tools/` 包含 APK 构建脚本。
 
 ## 使用
@@ -34,6 +35,12 @@
 ## 快捷指令
 
 在「快捷指令 → App」中选择「乐奇助手」。包含「眼镜原声拍照」和「眼镜原声拍照传回手机」。之前使用「眼镜家居」动作的自建快捷指令可选择新版对应动作。URL 入口是 `leqiassistant://capture`（原生拍照）和 `leqiassistant://photo`（拍照并传输）。
+
+## 构建 Android App
+
+准备 JDK 17、Gradle 8.11.1、Android SDK Platform 35，并在手机上安装 Rokid AI、完成眼镜配对。运行 `gradle -p Android assembleDebug` 可构建测试包。眼镜取景与原片传输需要手机和眼镜连接同一 Wi-Fi，连接授权后会检查眼镜是否已有配套，未安装时通过 Rokid SDK 上传随包附带的 0.66 配套；眼镜系统可能要求确认。已安装时不覆盖，首次安装路径尚需在未安装配套的眼镜上实测。
+
+Home Assistant 数据同步可在本机的 Gradle 用户配置 `~/.gradle/gradle.properties` 中设置 `leqi.homeStatusUrl=https://your-server.example/v1/status`，也可通过构建参数传入。只支持 HTTPS；不配置时其他功能仍可使用。服务令牌通过 App 输入并使用 Android Keystore 加密保存，不要将真实地址、令牌或签名文件提交到仓库。该公开工程默认不包含个人服务地址。
 
 ## 构建 iPhone App
 

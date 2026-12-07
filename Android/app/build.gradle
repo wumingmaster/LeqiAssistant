@@ -1,0 +1,11 @@
+plugins { id 'com.android.application' }
+def homeStatusUrl = (project.findProperty('leqi.homeStatusUrl') ?: '').toString()
+if (homeStatusUrl && !homeStatusUrl.startsWith('https://')) throw new GradleException('leqi.homeStatusUrl must use HTTPS')
+def quotedHomeStatusUrl = homeStatusUrl.replace('\\', '\\\\').replace('\"', '\\\"')
+android { buildFeatures { buildConfig true }
+ namespace 'party.xiaoyu.leqi'; compileSdk 35
+ defaultConfig { applicationId 'party.xiaoyu.leqi'; minSdk 28; targetSdk 35; versionCode 2; versionName '0.1.1'
+  buildConfigField 'String', 'HOME_STATUS_URL', '\"' + quotedHomeStatusUrl + '\"' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'com.rokid.cxr:client-l:1.1.2' }

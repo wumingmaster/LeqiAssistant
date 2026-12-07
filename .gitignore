@@ -18,3 +18,8 @@ DerivedData/
 password
 .env
 .env.local
+
+# Android build outputs and local SDK configuration
+/Android/.gradle/
+/Android/**/build/
+/Android/local.properties
