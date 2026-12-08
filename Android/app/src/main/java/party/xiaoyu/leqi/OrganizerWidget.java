@@ -19,11 +19,18 @@ public class OrganizerWidget extends AppWidgetProvider {
     AppWidgetManager m = AppWidgetManager.getInstance(c);
     for (Class<?> type : new Class<?>[] {OrganizerWidget.class, Schedule.class})
       update(c, m, m.getAppWidgetIds(new ComponentName(c, type)), type == Schedule.class);
+    WidgetCalendarJob.schedule(c, false);
   }
 
   @Override
   public void onUpdate(Context c, AppWidgetManager m, int[] ids) {
     update(c, m, ids, this instanceof Schedule);
+    if (this instanceof Schedule) WidgetCalendarJob.schedule(c, false);
+  }
+
+  @Override
+  public void onDisabled(Context c) {
+    if (this instanceof Schedule) WidgetCalendarJob.schedule(c, false);
   }
 
   static void store(Context c, String text) {
@@ -38,6 +45,7 @@ public class OrganizerWidget extends AppWidgetProvider {
   }
 
   private static void update(Context c, AppWidgetManager m, int[] ids, boolean schedule) {
+    if (ids.length == 0) return;
     String key = schedule ? "schedule" : "memos", title = schedule ? "眼镜日程" : "眼镜便签";
     String text = c.getSharedPreferences("organizer", 0).getString(key, "打开乐奇助手同步");
     if (schedule

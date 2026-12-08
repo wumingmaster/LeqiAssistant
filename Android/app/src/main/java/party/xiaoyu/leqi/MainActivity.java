@@ -45,15 +45,19 @@ public final class MainActivity extends Activity {
   private TextView organizerText;
   private ImageView preview;
   private boolean connected, bluetooth, pendingRecord;
+  private boolean requestingMicrophone, sessionHasMicrophone;
   private volatile boolean fetching;
   private int connectAttempt;
   private LocalViewfinderNetwork network;
   private CompanionSetup setup;
+  private AlbumSync album;
   private boolean oneShotActive, sdkPhotoPending;
   private int sdkPhotoRun;
   private int shotGeneration;
   private String pendingAction;
-  private LinearLayout organizerSection;
+  private AssistantTabs tabs;
+  private boolean albumActive, previewActive;
+  private LinearLayout timelapseControls, panoramaControls;
   private String audioRequest = "";
   private String deviceName = "";
   private final IGlassAppCbk appCallback =
@@ -80,27 +84,18 @@ public final class MainActivity extends Activity {
   @Override
   public void onCreate(Bundle state) {
     super.onCreate(state);
-    getWindow().setStatusBarColor(Color.rgb(10, 38, 27));
-    LinearLayout box = new LinearLayout(this);
-    box.setPadding(28, 36, 28, 36);
-    box.setFitsSystemWindows(true);
-    box.setOrientation(LinearLayout.VERTICAL);
-    box.setBackgroundColor(Color.rgb(247, 250, 247));
-    TextView title = new TextView(this);
-    title.setText("乐奇助手");
-    title.setTextColor(Color.rgb(14, 57, 38));
-    title.setTextSize(28);
-    box.addView(title);
-    TextView sub = new TextView(this);
-    sub.setText("眼镜连接、拍照与 Home Assistant 同步");
-    sub.setTextSize(16);
-    box.addView(sub);
+    getWindow().setStatusBarColor(Color.rgb(245, 248, 245));
+    getWindow()
+        .getDecorView()
+        .setSystemUiVisibility(
+            getWindow().getDecorView().getSystemUiVisibility()
+                | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
     status = new TextView(this);
     status.setText("未连接眼镜");
-    status.setTextSize(16);
-    status.setPadding(0, 24, 0, 16);
-    box.addView(status);
-    addButton(box, "连接并设置眼镜", this::authorize);
+    tabs = new AssistantTabs(this, status);
+    LinearLayout box = tabs.page(AssistantTabs.Page.DEVICE);
+    tabs.action(box, "连接并设置眼镜", this::authorize, true);
+    tabs.heading(box, "无路由器直连");
     TextView hotspotInfo = new TextView(this);
     network = new LocalViewfinderNetwork(this, hotspotInfo::setText);
     addButton(box, "创建手机直连网络（无路由器）", network::start);
@@ -110,13 +105,19 @@ public final class MainActivity extends Activity {
         "关闭手机直连网络",
         () -> {
           if (camera != null) camera.stop();
+          keepPreviewAwake(false);
           network.stop();
         });
+    TextView connectionHelp = new TextView(this);
+    connectionHelp.setText("先在 Rokid AI 配对眼镜。取景与相册同步可使用同一 Wi-Fi，或让眼镜加入手机创建的直连网络。");
+    connectionHelp.setPadding(0, tabs.dp(12), 0, 0);
+    box.addView(connectionHelp);
+    box = tabs.page(AssistantTabs.Page.CAMERA);
     preview = new ImageView(this);
     preview.setAdjustViewBounds(true);
-    preview.setMinimumHeight(250);
+    preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
     preview.setBackgroundColor(Color.BLACK);
-    box.addView(preview, new LinearLayout.LayoutParams(-1, 400));
+    box.addView(preview, new LinearLayout.LayoutParams(-1, tabs.dp(170)));
     addButton(
         box,
         "开启眼镜取景器",
@@ -137,12 +138,68 @@ public final class MainActivity extends Activity {
         "停止取景",
         () -> {
           camera.stop();
-          preview.setKeepScreenOn(false);
+          keepPreviewAwake(false);
           status.setText("已停止取景");
         });
+    tabs.heading(box, "快捷拍照");
     addButton(box, "官方蓝牙拍照（存手机）", this::bluetoothPhoto);
     addButton(box, "一键拍照（仅存眼镜）", this::takePhoto);
     addButton(box, "一键拍照并回传原片", this::captureAndTransfer);
+    box = tabs.page(AssistantTabs.Page.ALBUM);
+    TextView albumHelp = new TextView(this);
+    albumHelp.setText("导入还未同步的照片和视频。中断后再次同步，会从上次的进度继续。");
+    box.addView(albumHelp);
+    TextView albumStatus = new TextView(this);
+    albumStatus.setVisibility(android.view.View.GONE);
+    CheckBox originalMedia = new CheckBox(this);
+    originalMedia.setText("新同步的照片保留拍摄位置（需眼镜授权）");
+    originalMedia.setChecked(getPreferences(0).getBoolean("album_original", false));
+    originalMedia.setOnCheckedChangeListener(
+        (v, checked) -> getPreferences(0).edit().putBoolean("album_original", checked).apply());
+
+    album =
+        new AlbumSync(
+            this,
+            new AlbumSync.Host() {
+              public String address() throws Exception {
+                return network.address();
+              }
+
+              public boolean send(String message) {
+                return sendCommand(message);
+              }
+
+              public void active(boolean active) {
+                ui(
+                    () -> {
+                      albumActive = active;
+                      originalMedia.setEnabled(!active);
+                      tabs.setKeepScreenOn(albumActive || previewActive);
+                    });
+              }
+
+              public void status(String message) {
+                ui(
+                    () -> {
+                      albumStatus.setText(message);
+                      albumStatus.setVisibility(android.view.View.VISIBLE);
+                    });
+              }
+            });
+    tabs.action(
+        box,
+        "同步眼镜照片和视频",
+        () -> {
+          if (ready()) {
+            openGlasses();
+            album.start(originalMedia.isChecked());
+          }
+        },
+        true);
+    box.addView(albumStatus);
+    addButton(box, "暂停相册同步", album::pause);
+    box.addView(originalMedia);
+    tabs.heading(box, "眼镜截图");
     addButton(
         box,
         "眼镜截图并保存",
@@ -155,26 +212,9 @@ public final class MainActivity extends Activity {
         () -> {
           if (ready()) sendCommand("PHOTO_SCREENSHOT_SETUP");
         });
-    addButton(
-        box,
-        "同步眼镜相册新照片",
-        () -> {
-          if (ready()) {
-            openGlasses();
-            status.setText("正在打开眼镜相册…");
-            new android.os.Handler(getMainLooper())
-                .postDelayed(
-                    () -> {
-                      if (ready()) camera.syncAlbum(camera.albumCursor);
-                    },
-                    1200);
-          }
-        });
-    TextView videoTitle = new TextView(this);
-    videoTitle.setText("延时摄影与视频全景");
-    videoTitle.setTextSize(21);
-    videoTitle.setPadding(0, 30, 0, 10);
-    box.addView(videoTitle);
+    LinearLayout createPage = tabs.page(AssistantTabs.Page.CREATE);
+    timelapseControls = tabs.disclosure(createPage, "延时摄影", "timelapse_open", state);
+    box = timelapseControls;
     intervalInput = new EditText(this);
     intervalInput.setSingleLine(true);
     intervalInput.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -224,6 +264,8 @@ public final class MainActivity extends Activity {
         () -> {
           if (timelapse != null) timelapse.stop();
         });
+    panoramaControls = tabs.disclosure(createPage, "视频全景", "panorama_open", state);
+    box = panoramaControls;
     rotation = new CheckBox(this);
     rotation.setText("眼镜原片向左旋转 90°（画面横躺时开启）");
     rotation.setChecked(getPreferences(MODE_PRIVATE).getBoolean("pano_rotate", false));
@@ -246,7 +288,8 @@ public final class MainActivity extends Activity {
     panoramaImage = new ImageView(this);
     panoramaImage.setAdjustViewBounds(true);
     panoramaImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
-    box.addView(panoramaImage, new LinearLayout.LayoutParams(-1, 420));
+    box.addView(panoramaImage, new LinearLayout.LayoutParams(-1, tabs.dp(150)));
+    panoramaImage.setVisibility(android.view.View.GONE);
     panoMark = new CheckBox(this);
     panoMark.setText("全景添加眼镜水印");
     panoMark.setChecked(getPreferences(0).getBoolean("pano_mark", false));
@@ -276,6 +319,7 @@ public final class MainActivity extends Activity {
                     ? "全景已保存到手机相册"
                     : "保存失败，请重试");
         });
+    box = createPage;
     for (int i = 0; i < CameraLab.MODES.length; i++) {
       final int index = i;
       addButton(
@@ -283,37 +327,36 @@ public final class MainActivity extends Activity {
           CameraLab.MODES[i],
           () -> startActivity(new Intent(this, CameraLab.class).putExtra("mode", index)));
     }
-    TextView audioTitle = new TextView(this);
-    audioTitle.setText("眼镜录音");
-    audioTitle.setTextSize(21);
-    audioTitle.setPadding(0, 30, 0, 10);
-    box.addView(audioTitle);
-    addButton(
-        box,
-        "开始眼镜录音",
-        () -> {
-          if (ready()) {
-            pendingRecord = true;
-            authorize(true);
-          }
-        });
-    addButton(box, "停止并保存录音", () -> recorder.stop());
-    addButton(box, "播放最近录音", () -> recorder.play());
-    addButton(box, "分享最近录音", () -> recorder.share());
-    addButton(box, "蓝牙音频输出", this::chooseAudioRoute);
-    addButton(box, "查看眼镜连接的音频设备", () -> audioCommand("AUDIO_BT_INFO"));
-    addButton(box, "暂停眼镜当前音频", () -> audioCommand("AUDIO_BT_PAUSE"));
-    addButton(box, "打开眼镜蓝牙设置", () -> audioCommand("AUDIO_BLUETOOTH_SETTINGS"));
+    box = tabs.page(AssistantTabs.Page.AUDIO);
     for (String mode : new String[] {"本地练唱", "眼镜对讲机"})
       addButton(
           box,
           mode,
           () -> startActivity(new Intent(this, AudioStudio.class).putExtra("mode", mode)));
-    TextView organizerTitle = new TextView(this);
-    organizerTitle.setText("眼镜便签与日程");
-    organizerTitle.setTextSize(21);
-    organizerTitle.setPadding(0, 30, 0, 10);
-    box.addView(organizerTitle);
+    tabs.heading(box, "眼镜录音");
+    addButton(
+        box,
+        "开始眼镜录音",
+        () -> {
+          if (ready()) {
+            if (sessionHasMicrophone) {
+              recorder.start(link);
+            } else {
+              pendingRecord = true;
+              authorize(true);
+            }
+          }
+        });
+    addButton(box, "停止并保存录音", () -> recorder.stop());
+    addButton(box, "播放最近录音", () -> recorder.play());
+    addButton(box, "分享最近录音", () -> recorder.share());
+    tabs.heading(box, "蓝牙音频");
+    addButton(box, "蓝牙音频输出", this::chooseAudioRoute);
+    addButton(box, "查看眼镜连接的音频设备", () -> audioCommand("AUDIO_BT_INFO"));
+    addButton(box, "暂停眼镜当前音频", () -> audioCommand("AUDIO_BT_PAUSE"));
+    addButton(box, "打开眼镜蓝牙设置", () -> audioCommand("AUDIO_BLUETOOTH_SETTINGS"));
+    box = tabs.page(AssistantTabs.Page.LIFE);
+    tabs.heading(box, "便签与日程");
     organizerText = new TextView(this);
     organizerText.setText("刷新后显示已同步至眼镜的便签和日程。");
     organizerText.setTextSize(15);
@@ -342,11 +385,7 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[] {android.Manifest.permission.READ_CALENDAR}, 87);
           else OrganizerWidget.updateAll(this);
         });
-    TextView section = new TextView(this);
-    section.setText("Home Assistant 数据同步");
-    section.setTextSize(21);
-    section.setPadding(0, 30, 0, 10);
-    box.addView(section);
+    tabs.heading(box, "Home Assistant");
     home = new TextView(this);
     home.setText("输入家居服务令牌后刷新；令牌将加密保存在手机上。");
     home.setTextSize(15);
@@ -381,16 +420,8 @@ public final class MainActivity extends Activity {
             home.setText("正在读取眼镜当前画面…");
           }
         });
-    TextView note = new TextView(this);
-    note.setText(
-        "首次使用请在 Rokid AI 中允许授权，并确认眼镜已连接。取景和原片同步可用同一 Wi-Fi，也可让眼镜加入手机直连网络。相册首次从最近 24 小时的照片开始。");
-    note.setTextSize(14);
-    note.setPadding(0, 22, 0, 10);
-    box.addView(note);
-    ScrollView scroll = new ScrollView(this);
-    scroll.setFitsSystemWindows(true);
-    scroll.addView(box);
-    setContentView(scroll);
+    setContentView(tabs);
+    tabs.restore(state);
     camera =
         new CameraTransfer(
             new CameraTransfer.Host() {
@@ -410,7 +441,7 @@ public final class MainActivity extends Activity {
                 ui(
                     () -> {
                       if (camera.isPreviewReady() && !oneShotActive) {
-                        preview.setKeepScreenOn(true);
+                        keepPreviewAwake(true);
                         preview.setImageBitmap(bitmap);
                       }
                     });
@@ -471,7 +502,8 @@ public final class MainActivity extends Activity {
                     });
               }
             });
-    receiveAction(getIntent());
+    if (state == null) receiveAction(getIntent());
+    else pendingAction = state.getString("pending_camera_action");
     if (android.os.Build.VERSION.SDK_INT == 28
         && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != 0)
       requestPermissions(new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 88);
@@ -483,12 +515,14 @@ public final class MainActivity extends Activity {
     if (auth.getBoolean("rokid_authorized", false)) authorize();
   }
 
+  private void keepPreviewAwake(boolean active) {
+    if (previewActive == active) return;
+    previewActive = active;
+    tabs.setKeepScreenOn(active || albumActive);
+  }
+
   private void addButton(LinearLayout box, String label, Runnable action) {
-    Button b = new Button(this);
-    b.setText(label);
-    b.setAllCaps(false);
-    b.setOnClickListener(v -> action.run());
-    box.addView(b);
+    tabs.action(box, label, action, false);
   }
 
   private void waitForCameraAndStart(int interval, int duration, int attempts) {
@@ -519,6 +553,7 @@ public final class MainActivity extends Activity {
     boolean rotate = rotation.isChecked();
     panoramaJpeg = null;
     panoramaImage.setImageDrawable(null);
+    panoramaImage.setVisibility(android.view.View.GONE);
     panoramaStatus.setText("正在读取视频并分析画面…");
     panoJob =
         new Thread(
@@ -548,6 +583,7 @@ public final class MainActivity extends Activity {
                       if (run != panoRun) return;
                       panoJob = null;
                       panoramaJpeg = done.jpeg;
+                      panoramaImage.setVisibility(android.view.View.VISIBLE);
                       panoramaImage.setImageBitmap(
                           BitmapFactory.decodeByteArray(done.jpeg, 0, done.jpeg.length));
                       panoramaStatus.setText(
@@ -595,6 +631,7 @@ public final class MainActivity extends Activity {
               com.rokid.sprite.aiapp.externalapp.auth.GlassPermission.MEDIA,
               com.rokid.sprite.aiapp.externalapp.auth.GlassPermission.DEVICE_MANAGE
             };
+    requestingMicrophone = microphone;
     android.util.Pair<Integer, Intent> immediate =
         AuthorizationHelper.INSTANCE.requestAuthorization(this, requested, 712);
     if (immediate != null) onActivityResult(712, immediate.first, immediate.second);
@@ -614,11 +651,13 @@ public final class MainActivity extends Activity {
       pendingRecord = false;
       pendingAction = null;
       getPreferences(0).edit().remove("rokid_authorized").apply();
+      sessionHasMicrophone = false;
       status.setText("授权未完成");
       return;
     }
     String token = ((AuthResult.AuthSuccess) result).getToken();
     getPreferences(0).edit().putBoolean("rokid_authorized", true).apply();
+    sessionHasMicrophone = requestingMicrophone;
     connect(token);
   }
 
@@ -729,6 +768,12 @@ public final class MainActivity extends Activity {
                       });
                 else if (msg.contains("LEQI_SYSTEM_DATA:") || msg.contains("LEQI_SYSTEM_ERROR:"))
                   ui(() -> organizer.event(msg));
+                else if (msg.startsWith("LEQI_VERSION:"))
+                  ui(
+                      () -> {
+                        if (session == link) setup.version(msg);
+                      });
+                else if (msg.startsWith("MEDIA_ALBUM_ERROR:")) album.event(msg);
                 else if (msg.startsWith("TIMELAPSE_")) ui(() -> timelapse.event(msg));
                 else if (msg.startsWith("AUDIO_BT_")) ui(() -> audioEvent(msg));
                 else camera.event(msg);
@@ -790,7 +835,7 @@ public final class MainActivity extends Activity {
 
   private boolean ready() {
     if (setup != null && setup.ready() && connected && bluetooth) return true;
-    status.setText("请先完成眼镜设置");
+    status.setText("请在「设备」页连接并设置眼镜");
     return false;
   }
 
@@ -872,7 +917,7 @@ public final class MainActivity extends Activity {
           if (run != shotGeneration) return;
           if (temporary) {
             camera.stop();
-            preview.setKeepScreenOn(false);
+            keepPreviewAwake(false);
           }
           if (photo <= 0) {
             oneShotActive = false;
@@ -1128,8 +1173,19 @@ public final class MainActivity extends Activity {
     if (timelapse != null && timelapse.isActive()) timelapse.background();
     else if (camera != null && !oneShotActive) {
       camera.stop();
-      preview.setKeepScreenOn(false);
+      keepPreviewAwake(false);
     }
+  }
+
+  @Override
+  protected void onSaveInstanceState(Bundle state) {
+    super.onSaveInstanceState(state);
+    tabs.save(state);
+    state.putString("pending_camera_action", pendingAction);
+    state.putBoolean(
+        "timelapse_open", timelapseControls.getVisibility() == android.view.View.VISIBLE);
+    state.putBoolean(
+        "panorama_open", panoramaControls.getVisibility() == android.view.View.VISIBLE);
   }
 
   private void receiveAction(Intent intent) {
@@ -1141,6 +1197,7 @@ public final class MainActivity extends Activity {
         || !"".equals(data.getPath())) return;
     String host = data.getHost();
     if ("memos".equals(host) || "schedule".equals(host)) {
+      tabs.select(AssistantTabs.Page.LIFE);
       organizerText.post(
           () ->
               organizerText.requestRectangleOnScreen(
@@ -1148,7 +1205,10 @@ public final class MainActivity extends Activity {
                       0, 0, organizerText.getWidth(), organizerText.getHeight())));
       android.content.SharedPreferences p = getSharedPreferences("organizer", 0);
       organizerText.setText(p.getString(host, "请刷新便签和日程"));
-    } else if ("capture".equals(host) || "photo".equals(host)) pendingAction = host;
+    } else if ("capture".equals(host) || "photo".equals(host)) {
+      tabs.select(AssistantTabs.Page.CAMERA);
+      pendingAction = host;
+    }
   }
 
   private void runPendingAction() {
@@ -1178,19 +1238,41 @@ public final class MainActivity extends Activity {
   }
 
   private void openCalendar(boolean insert) {
-    Uri uri =
-        insert
-            ? android.provider.CalendarContract.Events.CONTENT_URI
-            : android.content.ContentUris.withAppendedId(
-                android.provider.CalendarContract.CONTENT_URI
-                    .buildUpon()
-                    .appendPath("time")
-                    .build(),
-                System.currentTimeMillis());
+    Intent calendar =
+        Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR);
     try {
-      startActivity(new Intent(insert ? Intent.ACTION_INSERT : Intent.ACTION_VIEW, uri));
+      if (!insert) {
+        startActivity(calendar);
+        return;
+      }
+      Intent edit =
+          new Intent(Intent.ACTION_INSERT)
+              .setDataAndType(
+                  android.provider.CalendarContract.Events.CONTENT_URI,
+                  "vnd.android.cursor.dir/event");
+      android.content.pm.ResolveInfo app =
+          getPackageManager()
+              .resolveActivity(calendar, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+      if (app != null && app.activityInfo != null) {
+        Intent preferred = new Intent(edit).setPackage(app.activityInfo.packageName);
+        if (preferred.resolveActivity(getPackageManager()) != null) edit = preferred;
+      }
+      startActivity(edit);
     } catch (android.content.ActivityNotFoundException e) {
-      status.setText("请先安装可编辑系统日程的日历应用");
+      try {
+        Uri uri = android.provider.CalendarContract.Events.CONTENT_URI;
+        if (!insert)
+          uri =
+              android.content.ContentUris.withAppendedId(
+                  android.provider.CalendarContract.CONTENT_URI
+                      .buildUpon()
+                      .appendPath("time")
+                      .build(),
+                  System.currentTimeMillis());
+        startActivity(new Intent(insert ? Intent.ACTION_INSERT : Intent.ACTION_VIEW, uri));
+      } catch (android.content.ActivityNotFoundException missing) {
+        status.setText("请先安装可编辑系统日程的日历应用");
+      }
     }
   }
 
@@ -1254,6 +1336,7 @@ public final class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     cancelPanorama();
+    if (album != null) album.close();
     if (network != null) network.close();
     if (setup != null) setup.close();
     if (recorder != null) recorder.close();

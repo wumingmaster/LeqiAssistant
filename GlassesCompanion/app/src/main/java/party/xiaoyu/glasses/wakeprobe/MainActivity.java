@@ -81,6 +81,8 @@ public final class MainActivity extends Activity {
     private ScheduleMirror scheduleMirror;
     private boolean scheduleReceived;
     private final SystemDataMirror systemDataMirror = new SystemDataMirror();
+    private AssistantNoteReceiver assistantNote;
+    private AlbumSender albumSender;
     private boolean feederRequestRunning;
     private int screenOnCount;
     private int screenOffCount;
@@ -609,6 +611,7 @@ public final class MainActivity extends Activity {
         setContentView(root);
         previewRoot = root;
         String savedSchedule = getPreferences(MODE_PRIVATE).getString("rokid_schedule_mirror", null);
+        assistantNote = new AssistantNoteReceiver(getPreferences(MODE_PRIVATE));
         scheduleMirror = new ScheduleMirror(savedSchedule);
         scheduleReceived = savedSchedule != null;
         systemDataMirror.acceptMemos("Memo_Sync", getPreferences(MODE_PRIVATE).getString("rokid_memo_mirror", null));
@@ -711,6 +714,14 @@ public final class MainActivity extends Activity {
             if (processBridge != shared) return;
             String message = bytes == null ? "" : findMessage(new String(bytes, StandardCharsets.UTF_8));
             if (message.isEmpty()) message = findInCaps(args, 0);
+            if (message.startsWith("LEQI_VERSION_GET:")) {
+                String id=message.substring("LEQI_VERSION_GET:".length()).replaceAll("[^a-f0-9].*","");
+                if(id.matches("[a-f0-9]{32}")&&processContext!=null)try{
+                    String version=processContext.getPackageManager().getPackageInfo(processContext.getPackageName(),0).versionName;
+                    sendProcessReply("LEQI_VERSION:"+id+":"+version);
+                }catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+                return;
+            }
             if (message.startsWith(GlassesBluetoothPlayback.PAUSE)) {
                 GlassesBluetoothPlayback.pause(processContext, message.replaceAll("[^a-zA-Z0-9_:].*", ""));
                 return;
@@ -926,6 +937,17 @@ public final class MainActivity extends Activity {
                 showScreenshotSetup();
                 return;
             }
+            if (received.startsWith(party.xiaoyu.leqi.media.AlbumWire.COMMAND)) {
+                if(albumSender==null)albumSender=new AlbumSender(this, message -> runOnUiThread(() -> sendVoiceEvent(message)));
+                albumSender.start(received.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
+                return;
+            }
+            if (received.startsWith(AssistantNoteReceiver.PREFIX)) {
+                String reply = assistantNote == null ? null : assistantNote.accept(received);
+                if (reply != null) sendVoiceEvent(reply);
+                if (reply != null && reply.startsWith("LEQI_NOTE_DONE:")) updateLabel();
+                return;
+            }
             if (received.startsWith(SystemDataMirror.REQUEST)) {
                 String reply = systemDataMirror.reply(received, scheduleMirror, scheduleReceived);
                 boolean sent = reply != null && sendVoiceEvent(reply);
@@ -1070,7 +1092,7 @@ public final class MainActivity extends Activity {
     private static String findMessage(String text) {
         if (text == null) return "";
         int start = -1;
-        for (String prefix : new String[]{SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesCameraPreview.SHUTTER, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
+        for (String prefix : new String[]{"LEQI_VERSION_GET:",party.xiaoyu.leqi.media.AlbumWire.COMMAND, AssistantNoteReceiver.PREFIX, SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesCameraPreview.SHUTTER, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
             int candidate = text.indexOf(prefix);
             if (candidate >= 0 && (start < 0 || candidate < start)) start = candidate;
         }
@@ -1285,11 +1307,12 @@ public final class MainActivity extends Activity {
         homeView.setText(diaryMode ? "拍照后说日记\n请等待提示" : "家居\n" + reading);
         scheduleView.setVisibility(diaryMode || schedule.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         scheduleView.setText(schedule);
-        String memo = systemDataMirror.memoPreview();
+        String assistantText = assistantNote == null ? "" : assistantNote.text();
+        String memo = assistantText.isEmpty() ? systemDataMirror.memoPreview() : "助手便签\n" + assistantText;
         memoView.setVisibility(diaryMode || memo.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         memoView.setText(memo);
         String shownState = cameraPreview == null ? bridgeState : "相机画面正在传给手机 · 轻点结束";
-        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.66");
+        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.68");
         if (previewUntil > android.os.SystemClock.elapsedRealtime()) {
             label.removeCallbacks(publishPreview); label.postDelayed(publishPreview, 300);
         }
@@ -1328,6 +1351,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if(albumSender!=null)albumSender.close();
         stopCameraPreview(null, "closed");
         if (bridgeOwner == this) bridgeOwner = null;
         if (screenshotSetupDialog != null) screenshotSetupDialog.dismiss();

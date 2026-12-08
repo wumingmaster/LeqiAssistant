@@ -163,13 +163,17 @@ final class CompanionSetup {
         1600);
   }
 
+  private String versionProbe;
+
   private void verify() {
-    enter(Stage.VERIFY, "正在等待眼镜配套回应…", 16);
+    versionProbe = java.util.UUID.randomUUID().toString().replace("-", "");
+    enter(Stage.VERIFY, "正在等待眼镜配套回应…", 24);
     probe();
   }
 
   private void probe() {
     if (!alive || stage != Stage.VERIFY) return;
+    host.send("LEQI_VERSION_GET:" + versionProbe);
     host.send("PREVIEW_START");
     timer.postDelayed(this::probe, 2200);
   }
@@ -183,29 +187,43 @@ final class CompanionSetup {
       for (int i = 0; i < fields.length(); i++) {
         Matcher match = VERSION.matcher(fields.getJSONObject(i).optString("text"));
         if (!match.find()) continue;
-        host.send("PREVIEW_STOP");
-        int major = Integer.parseInt(match.group(1)), minor = Integer.parseInt(match.group(2));
-        String version = match.group(1) + "." + match.group(2);
-        if (major > 0 || minor >= 66) {
-          enter(Stage.READY, "设置完成 · 眼镜配套 " + version, 0);
-          host.ready();
-        } else {
-          fail("配套 " + version + " 需要升级");
-          new AlertDialog.Builder(activity)
-              .setMessage("眼镜配套 " + version + " 低于所需的 0.66。现在升级？")
-              .setPositiveButton(
-                  "升级",
-                  (d, b) -> {
-                    if (alive && stage == Stage.FAILED) install();
-                  })
-              .setNegativeButton("稍后", null)
-              .show();
-        }
+        acceptVersion(match.group(1), match.group(2));
         return true;
       }
     } catch (Exception ignored) {
     }
     return true;
+  }
+
+  void version(String reply) {
+    if (!alive || stage != Stage.VERIFY || versionProbe == null) return;
+    String prefix = "LEQI_VERSION:" + versionProbe + ":";
+    if (!reply.startsWith(prefix)) return;
+    Matcher version =
+        Pattern.compile("(\\d{1,4})\\.(\\d{1,4})(?:\\.\\d{1,4})?")
+            .matcher(reply.substring(prefix.length()));
+    if (version.matches()) acceptVersion(version.group(1), version.group(2));
+  }
+
+  private void acceptVersion(String majorText, String minorText) {
+    host.send("PREVIEW_STOP");
+    int major = Integer.parseInt(majorText), minor = Integer.parseInt(minorText);
+    String version = majorText + "." + minorText;
+    if (major > 0 || minor >= 68) {
+      enter(Stage.READY, "设置完成 · 眼镜配套 " + version, 0);
+      host.ready();
+    } else {
+      fail("配套 " + version + " 需要升级");
+      new AlertDialog.Builder(activity)
+          .setMessage("眼镜配套 " + version + " 低于所需的 0.68。现在升级？")
+          .setPositiveButton(
+              "升级",
+              (d, b) -> {
+                if (alive && stage == Stage.FAILED) install();
+              })
+          .setNegativeButton("稍后", null)
+          .show();
+    }
   }
 
   private void install() {

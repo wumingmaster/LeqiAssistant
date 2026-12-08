@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+    <instrumentation android:name=".IntercomReplay" android:targetPackage="party.xiaoyu.leqi"/>
+    <instrumentation android:name=".WidgetReplay" android:targetPackage="party.xiaoyu.leqi"/>
     <instrumentation android:name=".PanoramaReplay" android:targetPackage="party.xiaoyu.leqi"/>
     <instrumentation android:name=".CameraLabReplay" android:targetPackage="party.xiaoyu.leqi"/>
 </manifest>

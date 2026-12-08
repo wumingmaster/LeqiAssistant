@@ -91,7 +91,7 @@ def main():
         for directory in (gen, classes, dex): directory.mkdir()
         base, unsigned, aligned = (work / x for x in ("base.apk", "unsigned.apk", "aligned.apk"))
         run([tools / "aapt", "package", "-f", "-m", "-J", gen, "-M", manifest, "-S", source / "res", "-I", android, "-F", base])
-        java = sorted((source / "java").rglob("*.java")) + sorted(gen.rglob("*.java"))
+        java = sorted((source / "java").rglob("*.java")) + sorted(gen.rglob("*.java")) + sorted((ROOT.parent / "Shared/java").rglob("*.java"))
         run(["javac", "-source", "8", "-target", "8", "-encoding", "UTF-8", "-classpath", f"{android}:{ROOT / 'sdk/classes.jar'}", "-d", classes, *java])
         jar = work / "app.jar"
         run(["jar", "cf", jar, "-C", classes, "."])
