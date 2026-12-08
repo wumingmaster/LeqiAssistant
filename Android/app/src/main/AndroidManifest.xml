@@ -1,7 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.INTERNET" />
+ <uses-permission android:name="android.permission.READ_CALENDAR"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+ <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+ <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+ <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
+ <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32"/>
  <queries><package android:name="com.rokid.sprite.aiapp"/></queries>
  <application android:icon="@drawable/ic_launcher" android:roundIcon="@drawable/ic_launcher" android:label="乐奇助手" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-  <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+  <activity android:name=".MainActivity" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="leqiassistant" android:host="photo"/><data android:host="capture"/><data android:host="schedule"/><data android:host="memos"/></intent-filter>
+    <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+  </activity>
+  <activity android:name=".AudioStudio" android:exported="false"/>
+  <activity android:name=".CameraLab" android:exported="false"/>
+  <receiver android:name=".OrganizerWidget" android:exported="false" android:label="眼镜便签"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/organizer_widget"/></receiver>
+  <receiver android:name=".OrganizerWidget$Schedule" android:exported="false" android:label="眼镜日程"><intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter><meta-data android:name="android.appwidget.provider" android:resource="@xml/organizer_widget"/></receiver>
  </application>
 </manifest>

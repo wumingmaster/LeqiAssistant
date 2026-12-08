@@ -1,0 +1,4 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+<shortcut android:shortcutId="capture" android:shortcutShortLabel="@string/shortcut_capture" android:icon="@drawable/ic_launcher"><intent android:action="android.intent.action.VIEW" android:targetPackage="party.xiaoyu.leqi" android:targetClass="party.xiaoyu.leqi.MainActivity" android:data="leqiassistant://capture"/></shortcut>
+<shortcut android:shortcutId="photo" android:shortcutShortLabel="@string/shortcut_photo" android:icon="@drawable/ic_launcher"><intent android:action="android.intent.action.VIEW" android:targetPackage="party.xiaoyu.leqi" android:targetClass="party.xiaoyu.leqi.MainActivity" android:data="leqiassistant://photo"/></shortcut>
+</shortcuts>

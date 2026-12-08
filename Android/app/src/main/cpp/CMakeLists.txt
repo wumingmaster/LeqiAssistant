@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.22)
+project(leqi_panorama LANGUAGES CXX)
+find_package(OpenCV REQUIRED CONFIG)
+add_library(leqi_stitching STATIC IMPORTED)
+set_target_properties(leqi_stitching PROPERTIES IMPORTED_LOCATION
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/${ANDROID_ABI}/libopencv_stitching.a")
+add_library(leqi_panorama SHARED photo_lab.cpp rotation_jni.cpp rotation_panorama.cpp)
+target_compile_features(leqi_panorama PRIVATE cxx_std_17)
+target_link_libraries(leqi_panorama PRIVATE leqi_stitching OpenCV::opencv_java4 log)
+target_link_options(leqi_panorama PRIVATE "-Wl,-z,max-page-size=16384")

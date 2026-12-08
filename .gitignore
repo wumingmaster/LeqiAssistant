@@ -22,4 +22,5 @@ password
 # Android build outputs and local SDK configuration
 /Android/.gradle/
 /Android/**/build/
+/Android/**/.cxx/
 /Android/local.properties

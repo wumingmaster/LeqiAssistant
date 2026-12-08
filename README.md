@@ -3,7 +3,7 @@
 乐奇助手包含 iPhone App、Android App 和 Rokid 眼镜配套。手机通过 Rokid SDK 发送拍照、相册同步和录音指令，眼镜配套负责读取眼镜相册并在本地网络上传输原片。
 
 - `LeqiAssistant/` 是 iPhone App 源码，要求 iOS 17 或更高版本。
-- `Android/` 是 Android 手机 App 源码，支持眼镜取景、拍照原片同步、录音、只读便签日程与 Home Assistant 数据同步。
+- `Android/` 是 Android 手机 App 源码，支持眼镜设置、直连取景、相册与录音、延时摄影、全景与照片处理、练唱、对讲、日历和桌面小组件。
 - `GlassesCompanion/app/` 是眼镜配套源码，`GlassesCompanion/tools/` 包含 APK 构建脚本。
 
 ## 使用
@@ -38,7 +38,15 @@
 
 ## 构建 Android App
 
-准备 JDK 17、Gradle 8.11.1、Android SDK Platform 35，并在手机上安装 Rokid AI、完成眼镜配对。运行 `gradle -p Android assembleDebug` 可构建测试包。眼镜取景与原片传输需要手机和眼镜连接同一 Wi-Fi，连接授权后会检查眼镜是否已有配套，未安装时通过 Rokid SDK 上传随包附带的 0.66 配套；眼镜系统可能要求确认。已安装时不覆盖，首次安装路径尚需在未安装配套的眼镜上实测。
+[下载 Android 0.2.0 签名 APK](https://github.com/wumingmaster/LeqiAssistant/releases/download/android-v0.2.0/LeqiAssistant-Android-0.2.0.apk)。适用于 Android 9 或以上的 arm64 手机。[查看 iOS 与安卓功能对照及实测记录](Android/PORTING.md)。先在 Rokid AI 配对眼镜，再打开乐奇助手点「连接并设置眼镜」。手机内置眼镜配套 0.66，连接后会安装缺少的配套、提示升级识别到的旧版，并等待眼镜回应版本。现有 0.67 可直接使用。拍照、相册、截图和录音的权限会按操作在相应设备上请求。
+
+**没有路由器时取景**：在乐奇助手点「创建手机直连网络（无路由器）」，允许附近设备访问（旧版 Android 按系统提示授权）。让眼镜加入页面显示的网络并输入密码，再点「开启眼镜取景器」。这个本地热点不需要互联网，也可用于回传原片。用完先停止取景，再关闭直连网络。如果手机已开启个人热点，也可以让眼镜加入已有热点。
+
+- 「官方蓝牙拍照（存手机）」可以通过蓝牙取得一张照片。需要眼镜保存原片时，使用「一键拍照（仅存眼镜）」或「一键拍照并回传原片」，让眼镜和手机连接同一 Wi-Fi 或手机直连网络。两种一键快门都会等眼镜相册确认写入。
+- 拍摄和相册支持取景快门、原片同步、眼镜截图，以及从视频生成全景。水印可以关闭。延时摄影先记录本次快门返回的原片编号，再按编号导入并生成 24 fps 视频。删除本次原片时会核对成片、眼镜身份和原片指纹。
+- 「水平 360° 全景」使用 13 张按顺序拍摄的照片，最后一张应对准第一张。夜景降噪和星轨合成使用同机位的 2–16 张照片。慢镜头使用高帧率原视频。
+- 可从桌面添加眼镜便签、日程小组件，或长按应用图标发起拍照。系统日历使用手机已安装的日历编辑器。对讲机使用与 iOS 相同的房间邀请链接，异地对讲需要能访问房间服务器。
+- 使用 JDK 17、Gradle 8.11.1、Android SDK Platform 35、NDK 27.2.12479018 和 CMake 3.22.1 构建。在仓库根目录运行 `gradle -p Android assembleDebug` 或 `gradle -p Android assembleRelease`。公开分发前使用维护者的发布证书签名。
 
 Home Assistant 数据同步可在本机的 Gradle 用户配置 `~/.gradle/gradle.properties` 中设置 `leqi.homeStatusUrl=https://your-server.example/v1/status`，也可通过构建参数传入。只支持 HTTPS；不配置时其他功能仍可使用。服务令牌通过 App 输入并使用 Android Keystore 加密保存，不要将真实地址、令牌或签名文件提交到仓库。该公开工程默认不包含个人服务地址。
 
