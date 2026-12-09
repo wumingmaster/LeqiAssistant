@@ -34,6 +34,7 @@ final class AssistantTabs extends LinearLayout {
       PAPER = 0xfff5f8f5;
   private final Activity activity;
   private final TextView status, connections, footer;
+  private final Button update;
   private final HorizontalScrollView nav;
   private final EnumMap<Page, Button> buttons = new EnumMap<>(Page.class);
   private final EnumMap<Page, LinearLayout> pages = new EnumMap<>(Page.class);
@@ -55,6 +56,11 @@ final class AssistantTabs extends LinearLayout {
     connections.setPadding(dp(12), dp(3), dp(14), dp(2));
     addView(connections, new LayoutParams(-1, -2));
     connectionState(false, false, false);
+    update = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+    update.setTextColor(GREEN);
+    update.setMinHeight(dp(48));
+    update.setVisibility(GONE);
+    addView(update, new LayoutParams(-1, -2));
     nav = new HorizontalScrollView(activity);
     nav.setHorizontalScrollBarEnabled(false);
     nav.setFillViewport(true);
@@ -100,6 +106,14 @@ final class AssistantTabs extends LinearLayout {
     status.setTextSize(14);
     status.setTextColor(MUTED);
     status.setPadding(0, dp(4), 0, dp(10));
+  }
+
+  void updateAvailable(String version, Runnable open) {
+    update.setVisibility(version == null ? GONE : VISIBLE);
+    if (version != null) {
+      update.setText("发现新版 " + version + "  ·  查看更新");
+      update.setOnClickListener(v -> open.run());
+    }
   }
 
   void connectionState(boolean glasses, boolean hotspot, boolean verified) {

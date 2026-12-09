@@ -44,6 +44,7 @@ public final class MainActivity extends Activity {
   private GlassesTimelapse timelapse;
   private TextView organizerText;
   private ImageView preview;
+  private FullscreenViewfinder fullscreen;
   private boolean connected, bluetooth, pendingRecord;
   private boolean requestingMicrophone, sessionHasMicrophone;
   private volatile boolean fetching;
@@ -57,6 +58,7 @@ public final class MainActivity extends Activity {
   private int shotGeneration;
   private String pendingAction;
   private AssistantTabs tabs;
+  private AppUpdate appUpdate;
   private TextView albumStatus;
   private boolean albumActive, previewActive, hotspotVerified;
   private final android.os.Handler linkTimer = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -108,6 +110,7 @@ public final class MainActivity extends Activity {
     status = new TextView(this);
     status.setText("未连接眼镜");
     tabs = new AssistantTabs(this, status);
+    appUpdate = new AppUpdate(this, tabs);
     LinearLayout box = tabs.page(AssistantTabs.Page.DEVICE);
     tabs.action(box, "连接并设置眼镜", this::authorize, true);
     tabs.heading(box, "无路由器直连");
@@ -139,7 +142,7 @@ public final class MainActivity extends Activity {
               }
 
               public void status(String message) {
-                MainActivity.this.status.setText(message);
+                showViewfinderStatus(message);
               }
 
               public void connecting(boolean active) {
@@ -177,17 +180,10 @@ public final class MainActivity extends Activity {
     preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
     preview.setBackgroundColor(Color.BLACK);
     box.addView(preview, new LinearLayout.LayoutParams(-1, tabs.dp(170)));
-    addButton(
-        box,
-        "开启眼镜取景器",
-        () -> {
-          if (ready()) {
-            if (camera.isRunning()) return;
-            openGlasses();
-            if (setup.supportsAutoJoin()) viewfinderLink.start(ViewfinderLink.Operation.CAMERA);
-            else camera.start();
-          }
-        });
+    preview.setContentDescription("全屏查看眼镜取景");
+    preview.setOnClickListener(v -> openFullscreen());
+    addButton(box, "开启眼镜取景器", this::startViewfinder);
+    addButton(box, "全屏取景", this::openFullscreen);
     addButton(
         box,
         "拍照并同步原片",
@@ -494,7 +490,7 @@ public final class MainActivity extends Activity {
               }
 
               public void status(String text) {
-                ui(() -> status.setText(text));
+                ui(() -> showViewfinderStatus(text));
               }
 
               public void frame(Bitmap bitmap) {
@@ -503,6 +499,7 @@ public final class MainActivity extends Activity {
                       if (camera.isPreviewReady() && !oneShotActive) {
                         keepPreviewAwake(true);
                         preview.setImageBitmap(bitmap);
+                        if (fullscreen != null) fullscreen.frame(bitmap);
                       }
                     });
               }
@@ -585,6 +582,49 @@ public final class MainActivity extends Activity {
     getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
     if (android.os.Build.VERSION.SDK_INT < 33)
       Toast.makeText(this, "热点密码已复制", Toast.LENGTH_SHORT).show();
+  }
+
+  private boolean startViewfinder() {
+    if (!ready()) return false;
+    if (oneShotActive || (timelapse != null && timelapse.isActive())) {
+      status.setText("请等待当前拍摄完成");
+      return false;
+    }
+    if (camera.isRunning() || viewfinderLink.pendingFor(ViewfinderLink.Operation.CAMERA)) return true;
+    if (viewfinderLink.pendingFor(ViewfinderLink.Operation.ALBUM)) {
+      status.setText("正在为相册联网，请稍后再试");
+      return false;
+    }
+    preview.setImageDrawable(null);
+    openGlasses();
+    if (setup.supportsAutoJoin()) viewfinderLink.start(ViewfinderLink.Operation.CAMERA);
+    else camera.start();
+    return true;
+  }
+
+  private void openFullscreen() {
+    if (fullscreen != null || !startViewfinder()) return;
+    int orientation = getRequestedOrientation();
+    FullscreenViewfinder dialog = new FullscreenViewfinder(this, () -> {
+      if (ready() && camera.isPreviewReady()) camera.shutter();
+      else showViewfinderStatus("取景尚未就绪，请等待实时画面或退出重试");
+    });
+    fullscreen = dialog;
+    dialog.setOnDismissListener(ignored -> {
+      if (fullscreen != dialog) return;
+      fullscreen = null;
+      if (!isFinishing() && !isDestroyed()) setRequestedOrientation(orientation);
+    });
+    setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+    dialog.show();
+    dialog.status(status.getText().toString());
+    if (camera.isPreviewReady() && preview.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+      dialog.frame(((android.graphics.drawable.BitmapDrawable) preview.getDrawable()).getBitmap());
+  }
+
+  private void showViewfinderStatus(String text) {
+    status.setText(text);
+    if (fullscreen != null) fullscreen.status(text);
   }
 
   private void keepPreviewAwake(boolean active) {
@@ -1261,12 +1301,14 @@ public final class MainActivity extends Activity {
   protected void onStart() {
     super.onStart();
     linkTimer.post(refreshHotspot);
+    appUpdate.check();
   }
 
   @Override
   protected void onStop() {
     linkTimer.removeCallbacks(refreshHotspot);
     super.onStop();
+    if (fullscreen != null) fullscreen.dismiss();
     if (viewfinderLink != null && !network.waitingForPermission()) viewfinderLink.cancel();
     if (recorder != null) recorder.stop();
     if (timelapse != null && timelapse.isActive()) timelapse.background();
