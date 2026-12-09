@@ -13,6 +13,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 import party.xiaoyu.leqi.media.AlbumWire;
+import party.xiaoyu.leqi.media.MediaSize;
 
 final class AlbumSync {
   interface Host {
@@ -225,10 +226,9 @@ final class AlbumSync {
                         + " · "
                         + (offset * 100 / size)
                         + "% · "
-                        + offset
-                        + "/"
-                        + size
-                        + " 字节");
+                        + MediaSize.display(offset)
+                        + " / "
+                        + MediaSize.display(size));
                 next = offset + 1024 * 1024;
               }
             }

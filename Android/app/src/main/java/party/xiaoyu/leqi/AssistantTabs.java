@@ -33,7 +33,7 @@ final class AssistantTabs extends LinearLayout {
       MUTED = 0xff4b6157,
       PAPER = 0xfff5f8f5;
   private final Activity activity;
-  private final TextView status;
+  private final TextView status, connections, footer;
   private final HorizontalScrollView nav;
   private final EnumMap<Page, Button> buttons = new EnumMap<>(Page.class);
   private final EnumMap<Page, LinearLayout> pages = new EnumMap<>(Page.class);
@@ -48,13 +48,13 @@ final class AssistantTabs extends LinearLayout {
     setFitsSystemWindows(true);
     setFocusableInTouchMode(true);
     setBackgroundColor(PAPER);
-    TextView title = new TextView(activity);
-    title.setText("乐奇助手");
-    title.setTextColor(INK);
-    title.setTextSize(23);
-    title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-    title.setPadding(dp(16), dp(10), dp(16), dp(6));
-    addView(title);
+    connections = new TextView(activity);
+    connections.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+    connections.setTextSize(12);
+    connections.setTextColor(MUTED);
+    connections.setPadding(dp(12), dp(3), dp(14), dp(2));
+    addView(connections, new LayoutParams(-1, -2));
+    connectionState(false, false, false);
     nav = new HorizontalScrollView(activity);
     nav.setHorizontalScrollBarEnabled(false);
     nav.setFillViewport(true);
@@ -91,9 +91,20 @@ final class AssistantTabs extends LinearLayout {
       pages.put(page, panel);
       scrolls.put(page, scroll);
     }
+    footer = new TextView(activity);
+    footer.setText("乐奇助手  " + BuildConfig.VERSION_NAME);
+    footer.setTextSize(12);
+    footer.setTextColor(MUTED);
+    footer.setPadding(dp(16), dp(3), dp(16), dp(7));
+    addView(footer);
     status.setTextSize(14);
     status.setTextColor(MUTED);
     status.setPadding(0, dp(4), 0, dp(10));
+  }
+
+  void connectionState(boolean glasses, boolean hotspot, boolean verified) {
+    String network = !hotspot ? "热点未开启" : verified ? "热点已连接" : "热点已开启";
+    connections.setText((glasses ? "眼镜已连接" : "眼镜未连接") + "  ·  " + network);
   }
 
   int dp(float n) {
@@ -118,6 +129,7 @@ final class AssistantTabs extends LinearLayout {
       pages.get(selected).removeView(status);
     }
     selected = next;
+    footer.setVisibility(next == Page.DEVICE ? VISIBLE : GONE);
     pages.get(next).addView(status, 0);
     for (Page p : Page.values()) {
       Button tab = buttons.get(p);

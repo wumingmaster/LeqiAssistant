@@ -164,6 +164,11 @@ final class CompanionSetup {
   }
 
   private String versionProbe;
+  private boolean autoJoin;
+
+  boolean supportsAutoJoin() {
+    return autoJoin;
+  }
 
   private void verify() {
     versionProbe = java.util.UUID.randomUUID().toString().replace("-", "");
@@ -209,19 +214,27 @@ final class CompanionSetup {
     host.send("PREVIEW_STOP");
     int major = Integer.parseInt(majorText), minor = Integer.parseInt(minorText);
     String version = majorText + "." + minorText;
-    if (major > 0 || minor >= 68) {
+    autoJoin = major > 0 || minor >= 69;
+    if (major > 0 || minor >= 70) {
       enter(Stage.READY, "设置完成 · 眼镜配套 " + version, 0);
       host.ready();
     } else {
       fail("配套 " + version + " 需要升级");
       new AlertDialog.Builder(activity)
-          .setMessage("眼镜配套 " + version + " 低于所需的 0.68。现在升级？")
+          .setMessage("眼镜配套 " + version + " 可升级到 0.70，改善眼镜待机时连接取景热点的问题。现在升级？")
           .setPositiveButton(
               "升级",
               (d, b) -> {
                 if (alive && stage == Stage.FAILED) install();
               })
-          .setNegativeButton("稍后", null)
+          .setNegativeButton(
+              "稍后",
+              (d, b) -> {
+                if (minor >= 68 && alive && stage == Stage.FAILED) {
+                  enter(Stage.READY, "设置完成 · 眼镜配套 " + version + (autoJoin ? "" : "（手动联网）"), 0);
+                  host.ready();
+                }
+              })
           .show();
     }
   }

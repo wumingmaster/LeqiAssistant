@@ -89,6 +89,7 @@ public final class MainActivity extends Activity {
     private static volatile CXRServiceBridge processBridge;
     private static volatile MainActivity bridgeOwner;
     private CXRServiceBridge bridge;
+    private ViewfinderWifi viewfinderWifi;
     private NativePhotoTransfer nativePhotoTransfer;
     private NativePhotoParallelTransfer nativePhotoParallelTransfer;
     // Diagnostic protocol carries synthetic bytes only; it never accesses photos.
@@ -684,7 +685,13 @@ public final class MainActivity extends Activity {
                 if (owner != null) owner.runOnUiThread(owner::onPhoneConnected);
             }
             @Override public void onDisconnected() {
-                if (processBridge == shared) updateConnectionState("手机通信：已断开");
+                if (processBridge != shared) return;
+                updateConnectionState("手机通信：已断开");
+                MainActivity owner=bridgeOwner;
+                if(owner!=null)owner.runOnUiThread(()->{
+                    if(bridgeOwner==owner && owner.viewfinderWifi!=null && "手机通信：已断开".equals(connectionState))
+                        owner.viewfinderWifi.disconnected();
+                });
             }
             @Override public void onConnecting(String a, String b, int type) {
                 if (processBridge == shared) updateConnectionState("手机通信：连接中");
@@ -774,7 +781,7 @@ public final class MainActivity extends Activity {
                 if (first != null && first.matches("Schedule_(Sync|Add|Remove)")) command = first;
             }
         } catch (Exception ignored) { }
-        String diagnostic = command + "，数据项 " + count + "，字节 " + length + "，" + describeSchedulePayload(args);
+        String diagnostic = command + "，数据项 " + count + "，大小 " + party.xiaoyu.leqi.media.MediaSize.display(length) + "，" + describeSchedulePayload(args);
         String payload = null;
         try {
             if (count > 1 && args.at(1).type() == Caps.Value.TYPE_STRING) payload = args.at(1).getString();
@@ -877,6 +884,7 @@ public final class MainActivity extends Activity {
     private void startCameraPreview(GlassesCameraPreview.Request request) {
         previewKeepsScreenOn = (getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0;
         if (previewKeepsScreenOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (viewfinderWifi != null) viewfinderWifi.cameraStarted();
         cameraPreview = new GlassesCameraPreview(this, request,
                 (id, shot, result) -> runOnUiThread(() -> sendVoiceEvent("CAMERA_LIVE_PHOTO:" + id + ":" + shot + ":" + result)),
                 (preview, reason) -> runOnUiThread(() -> {
@@ -903,10 +911,15 @@ public final class MainActivity extends Activity {
     }
 
     private void receiveCustomMessage(String received, Caps args, byte[] bytes) {
-        final String diagnostic = "未识别 内容项 " + (args == null ? "无" : args.size()) + " 字节 " + (bytes == null ? 0 : bytes.length);
+        final String diagnostic = "未识别 内容项 " + (args == null ? "无" : args.size()) + " 大小 " + party.xiaoyu.leqi.media.MediaSize.display(bytes == null ? 0 : bytes.length);
         runOnUiThread(() -> {
             if (bridgeOwner != this) return;
             messageCount++;
+            if (received.startsWith(party.xiaoyu.leqi.media.ViewfinderRoute.CHECK) || received.startsWith(party.xiaoyu.leqi.media.ViewfinderRoute.JOIN) || received.startsWith(party.xiaoyu.leqi.media.ViewfinderRoute.RELEASE)) {
+                if(viewfinderWifi==null)viewfinderWifi=new ViewfinderWifi(this, this::sendVoiceEvent);
+                viewfinderWifi.receive(received);
+                return;
+            }
             if (received.startsWith(GlassesCameraPreview.START)) {
                 requestCameraPreview(received.replaceAll("[^a-zA-Z0-9_:.\\-].*", ""));
                 return;
@@ -1092,7 +1105,7 @@ public final class MainActivity extends Activity {
     private static String findMessage(String text) {
         if (text == null) return "";
         int start = -1;
-        for (String prefix : new String[]{"LEQI_VERSION_GET:",party.xiaoyu.leqi.media.AlbumWire.COMMAND, AssistantNoteReceiver.PREFIX, SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesCameraPreview.SHUTTER, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
+        for (String prefix : new String[]{party.xiaoyu.leqi.media.ViewfinderRoute.CHECK,party.xiaoyu.leqi.media.ViewfinderRoute.JOIN,party.xiaoyu.leqi.media.ViewfinderRoute.RELEASE,"LEQI_VERSION_GET:",party.xiaoyu.leqi.media.AlbumWire.COMMAND, AssistantNoteReceiver.PREFIX, SystemDataMirror.REQUEST, GlassesCameraPreview.START, GlassesCameraPreview.STOP, GlassesCameraPreview.SHUTTER, GlassesBluetoothPlayback.PAUSE, GlassesBluetoothAudio.INFO, GlassesBluetoothAudio.SETTINGS, GlassesScreenshotService.COMMAND, "PHOTO_SCREENSHOT_SETUP", TimelapsePhotoCleanup.COMMAND, NativePhotoParallelTransfer.TIMELAPSE_MARK, NativePhotoParallelTransfer.TIMELAPSE_NEXT, "PHOTO_ALBUM_NEXT:", "PHOTO_NATIVE_PARALLEL:", "PHOTO_NATIVE_BENCH:", "PHOTO_NATIVE_ARM:", "PHOTO_NATIVE_FETCH:", "PHOTO_NET_PROBE:", "PHOTO_LINK_START", "PHOTO_LINK_ACK:", "UPDATE_CHECK", "PREVIEW_START", "PREVIEW_STOP", "PAIR_OFFER:", "PAIR_SECRET:", "HOME_JSON:", "HOME:", "VOICE_CONFIRM_REQUEST:", "VOICE_RESULT:", "VOICE_STATUS:", "DIARY_ACCEPT:", "DIARY_STATUS:", "DIARY_EXIT"}) {
             int candidate = text.indexOf(prefix);
             if (candidate >= 0 && (start < 0 || candidate < start)) start = candidate;
         }
@@ -1312,7 +1325,7 @@ public final class MainActivity extends Activity {
         memoView.setVisibility(diaryMode || memo.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         memoView.setText(memo);
         String shownState = cameraPreview == null ? bridgeState : "相机画面正在传给手机 · 轻点结束";
-        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.68");
+        label.setText(shownState + "  " + connectionState + "\n" + directState + "  " + speechState + "\n小米同学 · v0.70");
         if (previewUntil > android.os.SystemClock.elapsedRealtime()) {
             label.removeCallbacks(publishPreview); label.postDelayed(publishPreview, 300);
         }
@@ -1351,6 +1364,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if(viewfinderWifi!=null)viewfinderWifi.close();
         if(albumSender!=null)albumSender.close();
         stopCameraPreview(null, "closed");
         if (bridgeOwner == this) bridgeOwner = null;

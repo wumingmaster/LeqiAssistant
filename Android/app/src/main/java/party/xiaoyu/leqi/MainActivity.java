@@ -49,6 +49,7 @@ public final class MainActivity extends Activity {
   private volatile boolean fetching;
   private int connectAttempt;
   private LocalViewfinderNetwork network;
+  private ViewfinderLink viewfinderLink;
   private CompanionSetup setup;
   private AlbumSync album;
   private boolean oneShotActive, sdkPhotoPending;
@@ -56,7 +57,21 @@ public final class MainActivity extends Activity {
   private int shotGeneration;
   private String pendingAction;
   private AssistantTabs tabs;
-  private boolean albumActive, previewActive;
+  private TextView albumStatus;
+  private boolean albumActive, previewActive, hotspotVerified;
+  private final android.os.Handler linkTimer = new android.os.Handler(android.os.Looper.getMainLooper());
+  private final Runnable refreshHotspot = new Runnable() {
+    public void run() {
+      if (connected && bluetooth && viewfinderLink != null && setup != null && setup.supportsAutoJoin())
+        viewfinderLink.refreshHotspot();
+      linkTimer.postDelayed(this, 15000);
+    }
+  };
+  private void showConnections() {
+    boolean open = network != null && network.credentials() != null;
+    if (!open || !connected || !bluetooth) hotspotVerified = false;
+    tabs.connectionState(connected && bluetooth, open, hotspotVerified);
+  }
   private LinearLayout timelapseControls, panoramaControls;
   private String audioRequest = "";
   private String deviceName = "";
@@ -97,19 +112,63 @@ public final class MainActivity extends Activity {
     tabs.action(box, "连接并设置眼镜", this::authorize, true);
     tabs.heading(box, "无路由器直连");
     TextView hotspotInfo = new TextView(this);
-    network = new LocalViewfinderNetwork(this, hotspotInfo::setText);
-    addButton(box, "创建手机直连网络（无路由器）", network::start);
+
+    addButton(box, "创建手机直连网络（无路由器）", () -> network.start());
     box.addView(hotspotInfo);
+    Button copyPassword = tabs.action(box, "复制热点密码", this::copyHotspotPassword, false);
+    copyPassword.setVisibility(android.view.View.GONE);
+    network =
+        new LocalViewfinderNetwork(
+            this,
+            message -> {
+              hotspotInfo.setText(message);
+              showConnections();
+              copyPassword.setVisibility(
+                  network.credentials() != null
+                      ? android.view.View.VISIBLE
+                      : android.view.View.GONE);
+              if (network.credentials() == null && viewfinderLink != null)
+                viewfinderLink.releaseNetwork();
+            });
+    viewfinderLink =
+        new ViewfinderLink(
+            network,
+            new ViewfinderLink.Host() {
+              public boolean send(String command) {
+                return sendCommand(command);
+              }
+
+              public void status(String message) {
+                MainActivity.this.status.setText(message);
+              }
+
+              public void connecting(boolean active) {
+                status.setKeepScreenOn(active);
+              }
+
+              public void hotspotVerified(boolean verified) {
+                hotspotVerified = verified;
+                showConnections();
+              }
+
+              public void startTransfer(ViewfinderLink.Operation operation) {
+                if (operation == ViewfinderLink.Operation.ALBUM)
+                  album.start(getPreferences(0).getBoolean("album_original", false));
+                else camera.start();
+              }
+            });
     addButton(
         box,
         "关闭手机直连网络",
         () -> {
           if (camera != null) camera.stop();
           keepPreviewAwake(false);
+          viewfinderLink.cancel();
+          viewfinderLink.releaseNetwork();
           network.stop();
         });
     TextView connectionHelp = new TextView(this);
-    connectionHelp.setText("先在 Rokid AI 配对眼镜。取景与相册同步可使用同一 Wi-Fi，或让眼镜加入手机创建的直连网络。");
+    connectionHelp.setText("在 Rokid AI 配对后，到「拍摄」点「开启眼镜取景器」。配套 0.70 可在连接时唤醒眼镜并自动加入手机热点。");
     connectionHelp.setPadding(0, tabs.dp(12), 0, 0);
     box.addView(connectionHelp);
     box = tabs.page(AssistantTabs.Page.CAMERA);
@@ -123,8 +182,10 @@ public final class MainActivity extends Activity {
         "开启眼镜取景器",
         () -> {
           if (ready()) {
+            if (camera.isRunning()) return;
             openGlasses();
-            camera.start();
+            if (setup.supportsAutoJoin()) viewfinderLink.start(ViewfinderLink.Operation.CAMERA);
+            else camera.start();
           }
         });
     addButton(
@@ -137,6 +198,7 @@ public final class MainActivity extends Activity {
         box,
         "停止取景",
         () -> {
+          if (viewfinderLink.pendingFor(ViewfinderLink.Operation.CAMERA)) viewfinderLink.cancel();
           camera.stop();
           keepPreviewAwake(false);
           status.setText("已停止取景");
@@ -149,7 +211,7 @@ public final class MainActivity extends Activity {
     TextView albumHelp = new TextView(this);
     albumHelp.setText("导入还未同步的照片和视频。中断后再次同步，会从上次的进度继续。");
     box.addView(albumHelp);
-    TextView albumStatus = new TextView(this);
+    albumStatus = new TextView(this);
     albumStatus.setVisibility(android.view.View.GONE);
     CheckBox originalMedia = new CheckBox(this);
     originalMedia.setText("新同步的照片保留拍摄位置（需眼镜授权）");
@@ -186,18 +248,16 @@ public final class MainActivity extends Activity {
                     });
               }
             });
-    tabs.action(
-        box,
-        "同步眼镜照片和视频",
-        () -> {
-          if (ready()) {
-            openGlasses();
-            album.start(originalMedia.isChecked());
-          }
-        },
-        true);
+    tabs.action(box, "同步相册", this::requestAlbumSync, true);
     box.addView(albumStatus);
-    addButton(box, "暂停相册同步", album::pause);
+    addButton(box, "暂停相册同步", () -> {
+      if ("album".equals(pendingAction)) pendingAction = null;
+      if (viewfinderLink.pendingFor(ViewfinderLink.Operation.ALBUM)) {
+        viewfinderLink.cancel();
+        status.setText("已暂停相册同步");
+      }
+      album.pause();
+    });
     box.addView(originalMedia);
     tabs.heading(box, "眼镜截图");
     addButton(
@@ -515,6 +575,18 @@ public final class MainActivity extends Activity {
     if (auth.getBoolean("rokid_authorized", false)) authorize();
   }
 
+  private void copyHotspotPassword() {
+    LocalViewfinderNetwork.Credentials c = network.credentials();
+    if (c == null) return;
+    android.content.ClipData clip = android.content.ClipData.newPlainText("直连热点密码", c.password);
+    android.os.PersistableBundle extras = new android.os.PersistableBundle();
+    extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+    clip.getDescription().setExtras(extras);
+    getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+    if (android.os.Build.VERSION.SDK_INT < 33)
+      Toast.makeText(this, "热点密码已复制", Toast.LENGTH_SHORT).show();
+  }
+
   private void keepPreviewAwake(boolean active) {
     if (previewActive == active) return;
     previewActive = active;
@@ -667,6 +739,7 @@ public final class MainActivity extends Activity {
     if (link != null) link.disconnect();
     connected = false;
     bluetooth = false;
+    showConnections();
     link = new CXRLink(this);
     final CXRLink session = link;
     setup = newSetup(session);
@@ -773,6 +846,8 @@ public final class MainActivity extends Activity {
                       () -> {
                         if (session == link) setup.version(msg);
                       });
+                else if (msg.startsWith(party.xiaoyu.leqi.media.ViewfinderRoute.STATE))
+                  ui(() -> { if (session == link) viewfinderLink.state(msg); });
                 else if (msg.startsWith("MEDIA_ALBUM_ERROR:")) album.event(msg);
                 else if (msg.startsWith("TIMELAPSE_")) ui(() -> timelapse.event(msg));
                 else if (msg.startsWith("AUDIO_BT_")) ui(() -> audioEvent(msg));
@@ -817,6 +892,7 @@ public final class MainActivity extends Activity {
   }
 
   private void updateStatus() {
+    showConnections();
     if (connected && bluetooth) {
       if (setup.idle()) {
         link.getGlassDeviceInfo();
@@ -827,6 +903,7 @@ public final class MainActivity extends Activity {
         setup.close();
         setup = newSetup(link);
       }
+      if (viewfinderLink != null) viewfinderLink.cancel();
       if (recorder != null) recorder.stop();
       if (timelapse != null) timelapse.disconnect();
       status.setText("等待眼镜连接…");
@@ -837,6 +914,20 @@ public final class MainActivity extends Activity {
     if (setup != null && setup.ready() && connected && bluetooth) return true;
     status.setText("请在「设备」页连接并设置眼镜");
     return false;
+  }
+
+  private void requestAlbumSync() {
+    if (albumActive) return;
+    albumStatus.setVisibility(android.view.View.GONE);
+    if (setup == null || !setup.ready() || !connected || !bluetooth) {
+      pendingAction = "album";
+      status.setText("正在连接眼镜，连接后将同步相册…");
+      if (link == null || !connected || !bluetooth) authorize();
+      return;
+    }
+    openGlasses();
+    if (setup.supportsAutoJoin()) viewfinderLink.start(ViewfinderLink.Operation.ALBUM);
+    else album.start(getPreferences(0).getBoolean("album_original", false));
   }
 
   private void openGlasses() {
@@ -1167,8 +1258,16 @@ public final class MainActivity extends Activity {
   }
 
   @Override
+  protected void onStart() {
+    super.onStart();
+    linkTimer.post(refreshHotspot);
+  }
+
+  @Override
   protected void onStop() {
+    linkTimer.removeCallbacks(refreshHotspot);
     super.onStop();
+    if (viewfinderLink != null && !network.waitingForPermission()) viewfinderLink.cancel();
     if (recorder != null) recorder.stop();
     if (timelapse != null && timelapse.isActive()) timelapse.background();
     else if (camera != null && !oneShotActive) {
@@ -1214,6 +1313,7 @@ public final class MainActivity extends Activity {
   private void runPendingAction() {
     String action = pendingAction;
     pendingAction = null;
+    if ("album".equals(action)) requestAlbumSync();
     if ("capture".equals(action)) takePhoto();
     if ("photo".equals(action)) captureAndTransfer();
     if ("sdk-photo".equals(action)) bluetoothPhoto();
@@ -1232,8 +1332,7 @@ public final class MainActivity extends Activity {
     super.onRequestPermissionsResult(r, ps, results);
     if (r == 87) OrganizerWidget.updateAll(this);
     if (r == 89) {
-      if (results.length > 0 && results[0] == 0) network.start();
-      else status.setText("创建直连网络需要系统授权。也可以在手机设置中开个人热点，让眼镜加入。");
+      network.permissionResult(results.length > 0 && results[0] == 0);
     }
   }
 
@@ -1337,6 +1436,7 @@ public final class MainActivity extends Activity {
   protected void onDestroy() {
     cancelPanorama();
     if (album != null) album.close();
+    if (viewfinderLink != null) viewfinderLink.close();
     if (network != null) network.close();
     if (setup != null) setup.close();
     if (recorder != null) recorder.close();
